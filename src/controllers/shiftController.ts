@@ -143,6 +143,14 @@ router.post(
 );
 
 router.get(
+  '/sessions/mine',
+  asyncHandler(async (req, res) => {
+    const session = await shiftService.getOwnOpenShift(req.authUser!.id);
+    res.json({ item: session && { _id: session._id, branchId: session.branchId } });
+  }),
+);
+
+router.get(
   '/sessions/current',
   asyncHandler(async (req, res) => {
     const { branchId } = req.query as { branchId?: string };

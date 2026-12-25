@@ -17,7 +17,7 @@ const STAFF_ALLOWED: [method: string, path: RegExp][] = [
   ['GET', /^\/sales\/[^/]+$/],
   ['POST', /^\/sales\/[^/]+\/(void|edit)$/],
   ['GET', /^\/shifts\/schedule\/mine$/],
-  ['GET', /^\/shifts\/sessions\/(open-preview|current)$/],
+  ['GET', /^\/shifts\/sessions\/(open-preview|current|mine)$/],
   ['POST', /^\/shifts\/sessions\/open$/],
   ['GET', /^\/shifts\/sessions\/[^/]+\/(expected-totals|stock-count|summary|sold-items)$/],
   ['POST', /^\/shifts\/sessions\/[^/]+\/(close|stock-count)$/],

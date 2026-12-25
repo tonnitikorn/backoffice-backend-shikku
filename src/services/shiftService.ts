@@ -36,6 +36,11 @@ export async function getOpenShiftForBranch(branchId: string): Promise<IShiftSes
   return ShiftSession.findOne({ branchId, status: 'open' });
 }
 
+/** The open shift this user opened, at whichever branch: shop staff stay at that branch until it is closed. */
+export async function getOwnOpenShift(userId: string): Promise<IShiftSession | null> {
+  return ShiftSession.findOne({ userId, status: 'open' }).sort({ openedAt: -1 });
+}
+
 /**
  * Verifies a shift session is open and safe to sell against. Deliberately
  * does NOT require the caller to be the shift's opener: spec B9 allows
@@ -116,6 +121,9 @@ export async function openShift(input: {
 }) {
   const existing = await getOpenShiftForBranch(input.branchId);
   if (existing) throw ApiError.conflict('สาขานี้มีกะที่เปิดอยู่แล้ว');
+  // Shop staff work one branch at a time. Managers and the owner may open drawers at several.
+  const [own, opener] = await Promise.all([getOwnOpenShift(input.userId), User.findById(input.userId, { role: 1 })]);
+  if (own && opener?.role === 'staff') throw ApiError.conflict('คุณมีกะที่เปิดอยู่ที่สาขาอื่น กรุณาปิดกะนั้นก่อน');
 
   const schedule = await findTodaysSchedule(input.branchId, input.userId);
 
