@@ -314,7 +314,7 @@ router.patch(
     }
 
     if ((body.barcode !== undefined || body.power !== undefined || body.unitOfMeasure !== undefined) && user!.role !== 'admin') {
-      throw ApiError.forbidden('เฉพาะแอดมินเท่านั้นที่แก้ข้อมูลหลักของ SKU ได้');
+      throw ApiError.forbidden('เฉพาะเจ้าของร้านเท่านั้นที่แก้ข้อมูลหลักของ SKU ได้');
     }
 
     const sku = await ProductSku.findByIdAndUpdate(req.params.skuId, { $set: body }, { new: true });

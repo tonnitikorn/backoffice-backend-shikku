@@ -93,7 +93,7 @@ router.put(
   asyncHandler(async (req, res) => {
     const current = (await getSetting<string>(SETTING_KEYS.accountingLockDate)) || '';
     const next = req.body.lockDate as string;
-    if ((next === '' || next < current) && req.authUser!.role !== 'admin') throw ApiError.forbidden('เปิดงวดที่ปิดแล้วได้เฉพาะผู้ดูแลระบบ');
+    if ((next === '' || next < current) && req.authUser!.role !== 'admin') throw ApiError.forbidden('เปิดงวดที่ปิดแล้วได้เฉพาะเจ้าของร้าน');
     await setSetting(SETTING_KEYS.accountingLockDate, next, req.authUser!.id);
     res.json({ lockDate: next, entriesInClosedPeriod: next ? await JournalEntry.countDocuments({ dateKey: { $lte: next } }) : 0 });
   }),

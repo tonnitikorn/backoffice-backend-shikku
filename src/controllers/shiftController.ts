@@ -226,7 +226,7 @@ router.get(
     if (branchId) filter.branchId = branchId;
     if (status) filter.status = status;
     if (req.authUser!.role !== 'admin') {
-      if (status === 'approved') throw ApiError.forbidden('เฉพาะเจ้าของร้าน (แอดมิน) ที่ดูกะที่อนุมัติแล้วได้');
+      if (status === 'approved') throw ApiError.forbidden('เฉพาะเจ้าของร้านที่ดูกะที่อนุมัติแล้วได้');
       if (!status) filter.status = { $ne: 'approved' };
     }
     const items = await ShiftSession.find(filter).sort({ createdAt: -1 }).limit(200).populate('userId branchId');

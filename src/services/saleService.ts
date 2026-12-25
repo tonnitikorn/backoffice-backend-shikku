@@ -322,7 +322,7 @@ async function loadModifiableSale(saleId: string, actor: SaleActor, reason: stri
   const shift = await ShiftSession.findById(sale.shiftSessionId);
   if (!shift) throw ApiError.notFound('ไม่พบกะ');
   if (actor.role === 'staff' && shift.status !== 'open') {
-    throw ApiError.forbidden('พนักงานแก้ไข/ยกเลิกได้เฉพาะบิลในกะที่ยังเปิดอยู่ — บิลย้อนหลังต้องให้ผู้จัดการสาขาหรือแอดมินทำ');
+    throw ApiError.forbidden('พนักงานแก้ไข/ยกเลิกได้เฉพาะบิลในกะที่ยังเปิดอยู่ — บิลย้อนหลังต้องให้ผู้จัดการสาขาหรือเจ้าของร้านทำ');
   }
   if (await Refund.exists({ originalType: 'Sale', originalId: sale._id, status: { $in: ['pending', 'approved'] } })) {
     throw ApiError.conflict('บิลนี้มีรายการคืนสินค้าอยู่ — ยกเลิกหรือแก้ไขบิลไม่ได้');

@@ -96,7 +96,7 @@ export async function verifyApproverCredentials(username: string, password: stri
     throw ApiError.forbidden('ชื่อผู้ใช้หรือรหัสผ่านผู้อนุมัติไม่ถูกต้อง');
   }
   if (!(await canApproveForBranch(user._id.toString(), branchId))) {
-    throw ApiError.forbidden('ผู้อนุมัติต้องเป็นผู้จัดการสาขานี้หรือแอดมิน');
+    throw ApiError.forbidden('ผู้อนุมัติต้องเป็นผู้จัดการสาขานี้หรือเจ้าของร้าน');
   }
   return user._id.toString();
 }
@@ -128,7 +128,7 @@ export async function openShift(input: {
     } else if (await canApproveForBranch(input.userId, input.branchId)) {
       openApprovedBy = input.userId;
     } else {
-      throw ApiError.forbidden('วันนี้ไม่มีกะของคุณในตารางที่เผยแพร่ — ต้องให้ผู้จัดการสาขาหรือแอดมินอนุมัติการเปิดกะ');
+      throw ApiError.forbidden('วันนี้ไม่มีกะของคุณในตารางที่เผยแพร่ — ต้องให้ผู้จัดการสาขาหรือเจ้าของร้านอนุมัติการเปิดกะ');
     }
   }
 
