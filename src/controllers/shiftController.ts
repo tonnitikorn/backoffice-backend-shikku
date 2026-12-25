@@ -115,7 +115,8 @@ const openSchema = z.object({
   branchId: z.string(),
   openingFloat: z.number().min(0),
   openingFloatVarianceReason: z.string().optional(),
-  approverEmail: z.string().optional(),
+  approverUsername: z.string().optional(),
+  approverEmail: z.string().optional(), // sent by pages loaded before usernames replaced emails
   approverPassword: z.string().optional(),
 });
 router.get(
@@ -132,9 +133,10 @@ router.post(
   requireBranchScope(),
   validateBody(openSchema),
   asyncHandler(async (req, res) => {
-    const { branchId, openingFloat, openingFloatVarianceReason, approverEmail, approverPassword } = req.body;
+    const { branchId, openingFloat, openingFloatVarianceReason, approverPassword } = req.body;
+    const approverUsername = req.body.approverUsername ?? req.body.approverEmail;
     const approverId =
-      approverEmail && approverPassword ? await shiftService.verifyApproverCredentials(approverEmail, approverPassword, branchId) : undefined;
+      approverUsername && approverPassword ? await shiftService.verifyApproverCredentials(approverUsername, approverPassword, branchId) : undefined;
     const session = await shiftService.openShift({ branchId, openingFloat, openingFloatVarianceReason, approverId, userId: req.authUser!.id });
     res.status(201).json({ item: session });
   }),

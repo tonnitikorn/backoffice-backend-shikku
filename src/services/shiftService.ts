@@ -90,10 +90,10 @@ export async function getOpenShiftPreview(branchId: string, userId: string) {
 }
 
 /** Resolves approver credentials typed at the POS into a verified approver id. */
-export async function verifyApproverCredentials(email: string, password: string, branchId: string): Promise<string> {
-  const user = await User.findOne({ email: email.toLowerCase().trim(), active: true }).select('+passwordHash');
+export async function verifyApproverCredentials(username: string, password: string, branchId: string): Promise<string> {
+  const user = await User.findOne({ email: username.toLowerCase().trim(), active: true }).select('+passwordHash');
   if (!user || !(await verifyPassword(password, user.passwordHash))) {
-    throw ApiError.forbidden('อีเมลหรือรหัสผ่านผู้อนุมัติไม่ถูกต้อง');
+    throw ApiError.forbidden('ชื่อผู้ใช้หรือรหัสผ่านผู้อนุมัติไม่ถูกต้อง');
   }
   if (!(await canApproveForBranch(user._id.toString(), branchId))) {
     throw ApiError.forbidden('ผู้อนุมัติต้องเป็นผู้จัดการสาขานี้หรือแอดมิน');

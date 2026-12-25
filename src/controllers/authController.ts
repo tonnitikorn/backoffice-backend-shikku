@@ -10,17 +10,20 @@ import { resolveAllPermissions } from '../services/permissionService';
 
 const router = Router();
 
-const loginSchema = z.object({
-  email: z.string().email(),
-  password: z.string().min(1),
-});
+const loginSchema = z
+  .object({
+    username: z.string().trim().min(1).optional(),
+    email: z.string().trim().min(1).optional(), // sent by pages loaded before usernames replaced emails
+    password: z.string().min(1),
+  })
+  .refine((b) => b.username || b.email, { message: 'กรุณากรอกชื่อผู้ใช้', path: ['username'] });
 
 router.post(
   '/login',
   validateBody(loginSchema),
   asyncHandler(async (req, res) => {
-    const { email, password } = req.body;
-    const result = await authService.login(email, password);
+    const { username, email, password } = req.body;
+    const result = await authService.login(username ?? email, password);
     res.json(result);
   }),
 );

@@ -32,9 +32,22 @@ router.get(
   }),
 );
 
+const usernameSchema = z
+  .string()
+  .trim()
+  .min(3, 'ชื่อผู้ใช้ต้องมีอย่างน้อย 3 ตัว')
+  .max(100)
+  .regex(/^\S+$/, 'ชื่อผู้ใช้ห้ามเว้นวรรค');
+
+/** Usernames are unique across all accounts, ignoring case. The unique index is still the final guard. */
+async function assertUsernameFree(username: string, exceptId?: string) {
+  const taken = await User.exists({ email: username.toLowerCase(), ...(exceptId ? { _id: { $ne: exceptId } } : {}) });
+  if (taken) throw ApiError.conflict('ชื่อผู้ใช้นี้มีคนใช้แล้ว กรุณาใช้ชื่ออื่น');
+}
+
 const createSchema = z.object({
   name: z.string().min(1),
-  email: z.string().email(),
+  username: usernameSchema,
   password: z.string().min(8),
   role: z.enum(ROLES),
   branchIds: z.array(z.string()).default([]),
@@ -45,9 +58,10 @@ router.post(
   '/',
   validateBody(createSchema),
   asyncHandler(async (req, res) => {
-    const { password, ...rest } = req.body;
+    const { password, username, ...rest } = req.body;
+    await assertUsernameFree(username);
     const passwordHash = await hashPassword(password);
-    const user = await User.create({ ...rest, passwordHash });
+    const user = await User.create({ ...rest, email: username, passwordHash });
     await recordAudit({
       userId: req.authUser!.id,
       action: 'user.create',
@@ -61,6 +75,7 @@ router.post(
 
 const updateSchema = z.object({
   name: z.string().min(1).optional(),
+  username: usernameSchema.optional(),
   role: z.enum(ROLES).optional(),
   branchIds: z.array(z.string()).optional(),
   lineUserId: z.string().optional(),
@@ -78,8 +93,12 @@ router.patch(
       throw ApiError.badRequest('ไม่สามารถปิดใช้งานหรือลดสิทธิ์บัญชีของตัวเองได้');
     }
 
-    const { password, ...rest } = req.body;
+    const { password, username, ...rest } = req.body;
     const setFields: Record<string, unknown> = { ...rest };
+    if (username) {
+      await assertUsernameFree(username, req.params.id);
+      setFields.email = username;
+    }
     if (password) setFields.passwordHash = await hashPassword(password);
 
     const update: Record<string, unknown> = { $set: setFields };

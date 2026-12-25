@@ -4,6 +4,7 @@ import { ROLES, Role, PermissionKey } from '../config/constants';
 export interface IUser {
   _id: Types.ObjectId;
   name: string;
+  /** The login name. Any text without spaces; called `username` in the API. Older accounts hold an email address here. */
   email: string;
   passwordHash: string;
   role: Role;

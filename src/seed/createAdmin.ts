@@ -12,12 +12,12 @@ import { hashPassword } from '../services/authService';
  * touching anything else — unlike `seed`, which wipes the db. Refuses to run
  * once any user exists.
  *
- *   ADMIN_EMAIL=owner@example.com ADMIN_NAME="เจ้าของร้าน" npm run create-admin
+ *   ADMIN_USERNAME=owner ADMIN_NAME="เจ้าของร้าน" npm run create-admin
  */
 async function main() {
-  const email = process.env.ADMIN_EMAIL;
+  const username = process.env.ADMIN_USERNAME;
   const name = process.env.ADMIN_NAME ?? 'เจ้าของร้าน';
-  if (!email) throw new Error('Set ADMIN_EMAIL');
+  if (!username) throw new Error('Set ADMIN_USERNAME');
 
   await connectDb();
 
@@ -32,10 +32,10 @@ async function main() {
   );
 
   const password = crypto.randomBytes(12).toString('base64url');
-  await User.create({ name, email, passwordHash: await hashPassword(password), role: 'admin', branchIds: [] });
+  await User.create({ name, email: username, passwordHash: await hashPassword(password), role: 'admin', branchIds: [] });
 
   console.log(`\nAdmin created in "${env.mongodbDb}":`);
-  console.log(`  ${email} / ${password}`);
+  console.log(`  ${username} / ${password}`);
   console.log('Change this password after the first login.\n');
 
   await disconnectDb();

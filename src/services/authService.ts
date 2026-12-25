@@ -47,12 +47,12 @@ export function verifyRefreshToken(token: string): { sub: string; tokenVersion: 
   return jwt.verify(token, env.jwtRefreshSecret) as { sub: string; tokenVersion: number };
 }
 
-export async function login(email: string, password: string) {
-  const user = await User.findOne({ email: email.toLowerCase(), active: true }).select('+passwordHash');
-  if (!user) throw ApiError.unauthorized('อีเมลหรือรหัสผ่านไม่ถูกต้อง');
+export async function login(username: string, password: string) {
+  const user = await User.findOne({ email: username.toLowerCase().trim(), active: true }).select('+passwordHash');
+  if (!user) throw ApiError.unauthorized('ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง');
 
   const ok = await verifyPassword(password, user.passwordHash);
-  if (!ok) throw ApiError.unauthorized('อีเมลหรือรหัสผ่านไม่ถูกต้อง');
+  if (!ok) throw ApiError.unauthorized('ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง');
 
   user.lastLoginAt = new Date();
   await user.save();
@@ -93,7 +93,7 @@ export function sanitizeUser(user: IUser) {
   return {
     id: user._id.toString(),
     name: user.name,
-    email: user.email,
+    username: user.email,
     role: user.role,
     branchIds: user.branchIds.map((b) => b.toString()),
     active: user.active,
