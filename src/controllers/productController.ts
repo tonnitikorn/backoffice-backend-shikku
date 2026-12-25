@@ -23,6 +23,7 @@ import { StockTransferItem } from '../models/StockTransferItem';
 import { RefundItem } from '../models/RefundItem';
 import { StockChannelSetting } from '../models/StockChannelSetting';
 import { findBlockingReference } from '../services/referenceGuard';
+import { addNewLensesToPowerGroups } from '../services/stockCountService';
 import { recordAudit } from '../services/auditService';
 import { Types } from 'mongoose';
 import { imageUpload, publicUrlFor, removeUploadedFile } from '../utils/imageUpload';
@@ -106,12 +107,12 @@ router.get(
   '/skus/search',
   asyncHandler(async (req, res) => {
     const { q, branchId } = req.query as { q?: string; branchId?: string };
-    if (!branchId) throw ApiError.badRequest('branchId is required');
+    if (!branchId) throw ApiError.badRequest('กรุณาเลือกสาขา');
     const user = await User.findById(req.authUser!.id);
     const canViewCost = Boolean(await resolvePermission(user!, 'viewCost'));
     const results = await searchSkus({ q, branchId });
     res.json({
-      items: results.map((r) => ({ ...sanitizeSku(r.sku, canViewCost), qtyOnHand: r.qtyOnHand })),
+      items: results.map((r) => ({ ...sanitizeSku(r.sku, canViewCost), qtyOnHand: r.qtyOnHand, colorName: r.colorName })),
     });
   }),
 );
@@ -141,6 +142,7 @@ router.post(
   validateBody(productCreateSchema),
   asyncHandler(async (req, res) => {
     const product = await Product.create(req.body);
+    await addNewLensesToPowerGroups([product._id]);
     res.status(201).json({ item: product });
   }),
 );
@@ -305,14 +307,14 @@ router.patch(
     const body = skuUpdateSchema.parse(req.body);
 
     if (body.cost !== undefined && !(await resolvePermission(user!, 'editCost'))) {
-      throw ApiError.forbidden('You are not allowed to edit cost');
+      throw ApiError.forbidden('คุณไม่มีสิทธิ์แก้ไขต้นทุน');
     }
     if (body.priceRegular !== undefined && !(await resolvePermission(user!, 'editMainPrice'))) {
-      throw ApiError.forbidden('You are not allowed to edit the main price');
+      throw ApiError.forbidden('คุณไม่มีสิทธิ์แก้ไขราคาหลัก');
     }
 
     if ((body.barcode !== undefined || body.power !== undefined || body.unitOfMeasure !== undefined) && user!.role !== 'admin') {
-      throw ApiError.forbidden('Only admins can edit SKU identity fields');
+      throw ApiError.forbidden('เฉพาะแอดมินเท่านั้นที่แก้ข้อมูลหลักของ SKU ได้');
     }
 
     const sku = await ProductSku.findByIdAndUpdate(req.params.skuId, { $set: body }, { new: true });
@@ -450,6 +452,21 @@ router.post(
     res.status(201).json({ items: result.variants, skuCount: result.skuCount, stockQty: result.stockQty });
   }),
 );
+const addPowersSchema = z.object({
+  powers: z.array(z.number().min(-30).max(30)).min(1).max(200),
+  branchId: z.string().optional(),
+  stock: z.array(stockEntrySchema).max(10000).default([]),
+});
+router.post(
+  '/:id/powers',
+  requireRole('admin'),
+  validateBody(addPowersSchema),
+  asyncHandler(async (req, res) => {
+    const { powers, branchId, stock } = req.body;
+    const result = await productBulk.addPowersToProduct(req.params.id, powers, req.authUser!.id, { branchId, stock });
+    res.status(201).json(result);
+  }),
+);
 const generateSchema = z.object({
   variantId: z.string().optional(),
   ranges: z.array(rangeSchema).min(1),
@@ -492,7 +509,7 @@ router.post(
     const product = await Product.findByIdAndUpdate(req.params.id, { $push: { images: url } }, { new: true });
     if (!product) {
       await removeUploadedFile(url);
-      throw ApiError.notFound('Product not found');
+      throw ApiError.notFound('ไม่พบสินค้า');
     }
     res.status(201).json({ item: product, url });
   }),
@@ -504,7 +521,7 @@ router.delete(
   validateBody(removeImageSchema),
   asyncHandler(async (req, res) => {
     const product = await Product.findByIdAndUpdate(req.params.id, { $pull: { images: req.body.url } }, { new: true });
-    if (!product) throw ApiError.notFound('Product not found');
+    if (!product) throw ApiError.notFound('ไม่พบสินค้า');
     await removeUploadedFile(req.body.url);
     res.json({ item: product });
   }),
@@ -520,7 +537,7 @@ router.post(
     const before = await ProductVariant.findById(req.params.variantId);
     if (!before) {
       await removeUploadedFile(url);
-      throw ApiError.notFound('Variant not found');
+      throw ApiError.notFound('ไม่พบสีของสินค้า');
     }
     const variant = await ProductVariant.findByIdAndUpdate(req.params.variantId, { $set: { images: [url] } }, { new: true });
     for (const old of before.images) await removeUploadedFile(old);
@@ -534,7 +551,7 @@ router.delete(
   validateBody(removeImageSchema),
   asyncHandler(async (req, res) => {
     const variant = await ProductVariant.findByIdAndUpdate(req.params.variantId, { $pull: { images: req.body.url } }, { new: true });
-    if (!variant) throw ApiError.notFound('Variant not found');
+    if (!variant) throw ApiError.notFound('ไม่พบสีของสินค้า');
     await removeUploadedFile(req.body.url);
     res.json({ item: variant });
   }),
@@ -545,11 +562,16 @@ router.get(
   '/pos/catalog',
   asyncHandler(async (req, res) => {
     const { branchId } = req.query as { branchId?: string };
-    if (!branchId) throw ApiError.badRequest('branchId is required');
-    const [products, skus, inventories, variants] = await Promise.all([
+    if (!branchId) throw ApiError.badRequest('กรุณาเลือกสาขา');
+    // The database sits far from the shop, so shipping every SKU over the wire dominated this request.
+    // Price range and SKU count are summed in MongoDB instead: one row per model, plus its SKU ids for the stock total.
+    const [products, skuGroups, inventories, variants] = await Promise.all([
       Product.find({ active: true }, { name: 1, type: 1, categoryId: 1, images: 1 }).populate('categoryId', 'name'),
-      ProductSku.find({ active: true }, { productId: 1, priceRegular: 1 }),
-      Inventory.find({ branchId, qtyOnHand: { $gt: 0 } }, { skuId: 1, qtyOnHand: 1 }),
+      ProductSku.aggregate<{ _id: Types.ObjectId; min: number; max: number; count: number; skuIds: Types.ObjectId[] }>([
+        { $match: { active: true } },
+        { $group: { _id: '$productId', min: { $min: '$priceRegular' }, max: { $max: '$priceRegular' }, count: { $sum: 1 }, skuIds: { $push: '$_id' } } },
+      ]),
+      Inventory.find({ branchId, qtyOnHand: { $gt: 0 } }, { _id: 0, skuId: 1, qtyOnHand: 1 }).lean(),
       ProductVariant.find({ 'images.0': { $exists: true } }, { productId: 1, images: 1 }),
     ]);
     const qtyBySku = new Map(inventories.map((i) => [i.skuId.toString(), i.qtyOnHand]));
@@ -557,14 +579,10 @@ router.get(
     for (const v of variants) if (!variantImage.has(v.productId.toString())) variantImage.set(v.productId.toString(), v.images[0]);
 
     const stats = new Map<string, { min: number; max: number; count: number; qty: number; singleSkuId: string }>();
-    for (const s of skus) {
-      const key = s.productId.toString();
-      const st = stats.get(key) ?? { min: Infinity, max: 0, count: 0, qty: 0, singleSkuId: s._id.toString() };
-      st.min = Math.min(st.min, s.priceRegular);
-      st.max = Math.max(st.max, s.priceRegular);
-      st.count += 1;
-      st.qty += qtyBySku.get(s._id.toString()) ?? 0;
-      stats.set(key, st);
+    for (const g of skuGroups) {
+      let qty = 0;
+      for (const id of g.skuIds) qty += qtyBySku.get(id.toString()) ?? 0;
+      stats.set(g._id.toString(), { min: g.min, max: g.max, count: g.count, qty, singleSkuId: g.skuIds[0].toString() });
     }
 
     const items = products
@@ -594,9 +612,9 @@ router.get(
   '/:id/pos-options',
   asyncHandler(async (req, res) => {
     const { branchId } = req.query as { branchId?: string };
-    if (!branchId) throw ApiError.badRequest('branchId is required');
+    if (!branchId) throw ApiError.badRequest('กรุณาเลือกสาขา');
     const product = await Product.findById(req.params.id, { name: 1, type: 1, images: 1 });
-    if (!product) throw ApiError.notFound('Product not found');
+    if (!product) throw ApiError.notFound('ไม่พบสินค้า');
     const [variants, skus] = await Promise.all([
       ProductVariant.find({ productId: product._id }, { colorName: 1, colorCode: 1, images: 1 }).sort({ colorName: 1 }),
       ProductSku.find({ productId: product._id, active: true }, { skuCode: 1, barcode: 1, power: 1, priceRegular: 1, variantId: 1, productId: 1 }),

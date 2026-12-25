@@ -18,6 +18,12 @@ export interface ISale {
   couponId?: Types.ObjectId;
   soldBy: Types.ObjectId;
   idempotencyKey: string;
+  // Void / edit trail: a bill is never changed in place. Editing voids it and issues a replacement.
+  voidedAt?: Date;
+  voidedBy?: Types.ObjectId;
+  voidReason?: string;
+  replacedBySaleId?: Types.ObjectId; // set on the voided bill when it was edited
+  replacesSaleId?: Types.ObjectId; // set on the replacement bill
   createdAt: Date;
   updatedAt: Date;
 }
@@ -37,6 +43,11 @@ const saleSchema = new Schema<ISale>(
     couponId: { type: Schema.Types.ObjectId, ref: 'Coupon' },
     soldBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     idempotencyKey: { type: String, required: true, unique: true },
+    voidedAt: { type: Date },
+    voidedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    voidReason: { type: String },
+    replacedBySaleId: { type: Schema.Types.ObjectId, ref: 'Sale' },
+    replacesSaleId: { type: Schema.Types.ObjectId, ref: 'Sale' },
   },
   { timestamps: true },
 );

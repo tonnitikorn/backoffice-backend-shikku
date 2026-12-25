@@ -67,4 +67,26 @@ router.patch(
   }),
 );
 
+const editItemSchema = itemSchema.extend({
+  unitPriceOverride: z.number().int().min(0).optional(),
+  overrideReason: z.string().max(200).optional(),
+});
+const editSchema = z.object({
+  reason: z.string().trim().min(1).max(300),
+  channel: z.enum(SALE_CHANNELS.filter((c) => c !== 'store') as [string, ...string[]]),
+  items: z.array(editItemSchema).min(1),
+  promotionIds: z.array(z.string()).optional(),
+  payments: z.array(paymentSchema).optional(),
+  shippingMethod: z.string().optional(),
+  shippingAddress: z.string().optional(),
+});
+router.post(
+  '/:id/edit',
+  validateBody(editSchema),
+  asyncHandler(async (req, res) => {
+    const order = await orderService.editOrder({ orderId: req.params.id, userId: req.authUser!.id, ...req.body });
+    res.json({ item: order });
+  }),
+);
+
 export default router;

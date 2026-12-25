@@ -18,6 +18,8 @@ import { recordAudit } from './auditService';
 import { ApiError } from '../utils/ApiError';
 import { salesBucket, SalesBucket } from '../config/constants';
 import { notify } from './notificationService';
+import { User } from '../models/User';
+import { verifyPassword } from './authService';
 
 function startOfDay(d: Date): Date {
   const x = new Date(d);
@@ -45,16 +47,65 @@ export async function getOpenShiftForBranch(branchId: string): Promise<IShiftSes
  */
 export async function assertShiftIsOpenForSale(shiftSessionId: string): Promise<IShiftSession> {
   const shift = await ShiftSession.findById(shiftSessionId);
-  if (!shift) throw ApiError.notFound('Shift session not found');
-  if (shift.status !== 'open') throw ApiError.conflict('Shift is not open for sales');
+  if (!shift) throw ApiError.notFound('ไม่พบกะ');
+  if (shift.status !== 'open') throw ApiError.conflict('กะนี้ปิดแล้ว ขายต่อไม่ได้ กรุณาเปิดกะใหม่');
   return shift;
+}
+
+async function findTodaysSchedule(branchId: string, userId: string) {
+  const today = new Date();
+  return ShiftSchedule.findOne({
+    branchId,
+    userId,
+    status: 'published',
+    date: { $gte: startOfDay(today), $lte: endOfDay(today) },
+  });
+}
+
+async function expectedOpeningFloat(branchId: string): Promise<number> {
+  const lastClosed = await ShiftSession.findOne({ branchId, status: 'approved' }).sort({ closedAt: -1 });
+  const standardFloats = await getSetting<Record<string, number>>(SETTING_KEYS.openingFloatStandardByBranch);
+  return lastClosed?.carryForwardFloat ?? standardFloats?.[branchId] ?? 0;
+}
+
+/** True when this user may approve (or self-approve) an off-schedule shift open for the branch. */
+async function canApproveForBranch(userId: string, branchId: string): Promise<boolean> {
+  const user = await User.findById(userId);
+  if (!user || !user.active) return false;
+  if (user.role === 'admin') return true;
+  return user.role === 'branch_manager' && user.branchIds.some((b) => b.toString() === branchId);
+}
+
+/**
+ * What the POS needs to show before opening a shift: the expected opening
+ * float (to prefill / detect variance) and whether an approver is needed.
+ */
+export async function getOpenShiftPreview(branchId: string, userId: string) {
+  const [schedule, openingFloatExpected, selfApprove] = await Promise.all([
+    findTodaysSchedule(branchId, userId),
+    expectedOpeningFloat(branchId),
+    canApproveForBranch(userId, branchId),
+  ]);
+  return { openingFloatExpected, hasSchedule: Boolean(schedule), needsApproval: !schedule && !selfApprove };
+}
+
+/** Resolves approver credentials typed at the POS into a verified approver id. */
+export async function verifyApproverCredentials(email: string, password: string, branchId: string): Promise<string> {
+  const user = await User.findOne({ email: email.toLowerCase().trim(), active: true }).select('+passwordHash');
+  if (!user || !(await verifyPassword(password, user.passwordHash))) {
+    throw ApiError.forbidden('อีเมลหรือรหัสผ่านผู้อนุมัติไม่ถูกต้อง');
+  }
+  if (!(await canApproveForBranch(user._id.toString(), branchId))) {
+    throw ApiError.forbidden('ผู้อนุมัติต้องเป็นผู้จัดการสาขานี้หรือแอดมิน');
+  }
+  return user._id.toString();
 }
 
 /**
  * Opens a shift/drawer for a branch (spec B9). Requires the counted
  * opening float before any sale can happen. If the opener has no matching
- * published schedule entry for today, a Branch Manager/Admin approver id
- * must be supplied.
+ * published schedule entry for today, a Branch Manager/Admin must approve:
+ * the opener themself if they hold that role, otherwise a verified approverId.
  */
 export async function openShift(input: {
   branchId: string;
@@ -64,32 +115,27 @@ export async function openShift(input: {
   approverId?: string;
 }) {
   const existing = await getOpenShiftForBranch(input.branchId);
-  if (existing) throw ApiError.conflict('A shift is already open for this branch');
+  if (existing) throw ApiError.conflict('สาขานี้มีกะที่เปิดอยู่แล้ว');
 
-  const today = new Date();
-  const schedule = await ShiftSchedule.findOne({
-    branchId: input.branchId,
-    userId: input.userId,
-    status: 'published',
-    date: { $gte: startOfDay(today), $lte: endOfDay(today) },
-  });
+  const schedule = await findTodaysSchedule(input.branchId, input.userId);
 
   let openedOutsideSchedule = false;
   let openApprovedBy: string | undefined;
   if (!schedule) {
     openedOutsideSchedule = true;
-    if (!input.approverId) {
-      throw ApiError.forbidden('No published schedule found for today — a Branch Manager/Admin must approve opening this shift');
+    if (input.approverId && (await canApproveForBranch(input.approverId, input.branchId))) {
+      openApprovedBy = input.approverId;
+    } else if (await canApproveForBranch(input.userId, input.branchId)) {
+      openApprovedBy = input.userId;
+    } else {
+      throw ApiError.forbidden('วันนี้ไม่มีกะของคุณในตารางที่เผยแพร่ — ต้องให้ผู้จัดการสาขาหรือแอดมินอนุมัติการเปิดกะ');
     }
-    openApprovedBy = input.approverId;
   }
 
-  const lastClosed = await ShiftSession.findOne({ branchId: input.branchId, status: 'approved' }).sort({ closedAt: -1 });
-  const standardFloats = await getSetting<Record<string, number>>(SETTING_KEYS.openingFloatStandardByBranch);
-  const openingFloatExpected = lastClosed?.carryForwardFloat ?? standardFloats[input.branchId] ?? 0;
-
-  if (input.openingFloat !== openingFloatExpected && !input.openingFloatVarianceReason) {
-    throw ApiError.badRequest('Opening float differs from the expected amount — a reason is required');
+  const openingFloatExpected = await expectedOpeningFloat(input.branchId);
+  const varianceReason = input.openingFloatVarianceReason?.trim() || undefined;
+  if (input.openingFloat !== openingFloatExpected && !varianceReason) {
+    throw ApiError.badRequest('เงินทอนตั้งต้นไม่ตรงกับยอดที่ควรมี — กรุณาระบุเหตุผล');
   }
 
   const session = await ShiftSession.create({
@@ -100,7 +146,7 @@ export async function openShift(input: {
     openedAt: new Date(),
     openingFloat: input.openingFloat,
     openingFloatExpected,
-    openingFloatVarianceReason: input.openingFloatVarianceReason,
+    openingFloatVarianceReason: varianceReason,
     openedOutsideSchedule,
     openApprovedBy,
     status: 'open',
@@ -118,19 +164,22 @@ export async function openShift(input: {
   return session;
 }
 
-async function sumPaymentsForShift(shiftSessionId: Types.ObjectId, method: 'cash' | 'transfer' | 'qr') {
+/** POS payments of a shift by method. One pass, so the database is not asked once per method. */
+async function sumPaymentsForShift(shiftSessionId: Types.ObjectId): Promise<Record<string, number>> {
   const saleIds = await Sale.find({ shiftSessionId, status: 'completed' }).distinct('_id');
-  if (saleIds.length === 0) return 0;
-  const agg = await Payment.aggregate([
-    { $match: { parentType: 'Sale', parentId: { $in: saleIds }, method } },
-    { $group: { _id: null, total: { $sum: '$amount' } } },
+  if (saleIds.length === 0) return {};
+  const rows = await Payment.aggregate<{ _id: string; total: number }>([
+    { $match: { parentType: 'Sale', parentId: { $in: saleIds } } },
+    { $group: { _id: '$method', total: { $sum: '$amount' } } },
   ]);
-  return agg[0]?.total ?? 0;
+  return Object.fromEntries(rows.map((r) => [r._id, r.total]));
 }
 
-async function sumRefundsForShift(shiftSessionId: Types.ObjectId, method: 'cash' | 'transfer' | 'qr') {
+async function sumRefundsForShift(shiftSessionId: Types.ObjectId): Promise<Record<string, number>> {
   const refunds = await Refund.find({ shiftSessionId, status: 'approved' });
-  return refunds.reduce((sum, r) => sum + r.refundChannelLines.filter((l) => l.method === method).reduce((s, l) => s + l.amount, 0), 0);
+  const totals: Record<string, number> = {};
+  for (const line of refunds.flatMap((r) => r.refundChannelLines)) totals[line.method] = (totals[line.method] ?? 0) + line.amount;
+  return totals;
 }
 
 async function sumCashMovements(shiftSessionId: Types.ObjectId) {
@@ -147,20 +196,53 @@ async function sumCashMovements(shiftSessionId: Types.ObjectId) {
  * cash-in − cash-out − deposits. Online sales never touch the drawer.
  */
 export async function computeShiftExpectedTotals(shiftSessionId: string) {
-  const shift = await ShiftSession.findById(shiftSessionId);
-  if (!shift) throw ApiError.notFound('Shift session not found');
+  const id = new Types.ObjectId(shiftSessionId);
+  const [shift, sales, refunds, { cashIn, cashOut, deposits }] = await Promise.all([
+    ShiftSession.findById(id),
+    sumPaymentsForShift(id),
+    sumRefundsForShift(id),
+    sumCashMovements(id),
+  ]);
+  if (!shift) throw ApiError.notFound('ไม่พบกะ');
 
-  const id = shift._id;
-  const cashSales = await sumPaymentsForShift(id, 'cash');
-  const transferSales = (await sumPaymentsForShift(id, 'transfer')) + (await sumPaymentsForShift(id, 'qr'));
-  const cashRefunds = await sumRefundsForShift(id, 'cash');
-  const transferRefunds = (await sumRefundsForShift(id, 'transfer')) + (await sumRefundsForShift(id, 'qr'));
-  const { cashIn, cashOut, deposits } = await sumCashMovements(id);
+  const cashSales = sales.cash ?? 0;
+  const transferSales = (sales.transfer ?? 0) + (sales.qr ?? 0);
+  const cashRefunds = refunds.cash ?? 0;
+  const transferRefunds = (refunds.transfer ?? 0) + (refunds.qr ?? 0);
 
   const systemCashExpected = shift.openingFloat + cashSales - cashRefunds + cashIn - cashOut - deposits;
   const systemTransferExpected = transferSales - transferRefunds;
 
   return { systemCashExpected, systemTransferExpected, cashSales, transferSales, cashRefunds, transferRefunds, cashIn, cashOut, deposits };
+}
+
+/**
+ * A bill in an already-closed shift was voided or edited: recompute what the
+ * system expected in the drawer/account and the cash variance against what
+ * was counted at close, and flag the shift so reviewers can see it changed.
+ */
+export async function recomputeShiftAfterBillChange(shiftSessionId: string, userId: string) {
+  const shift = await ShiftSession.findById(shiftSessionId);
+  if (!shift || shift.status === 'open') return;
+  const before = { systemCashExpected: shift.systemCashExpected, systemTransferExpected: shift.systemTransferExpected, cashVariance: shift.cashVariance };
+
+  const totals = await computeShiftExpectedTotals(shiftSessionId);
+  shift.systemCashExpected = totals.systemCashExpected;
+  shift.systemTransferExpected = totals.systemTransferExpected;
+  if (shift.closingCashCounted !== undefined) shift.cashVariance = shift.closingCashCounted - totals.systemCashExpected;
+  shift.billsEditedAfterCloseAt = new Date();
+  await shift.save();
+
+  await recordAudit({
+    userId,
+    branchId: shift.branchId,
+    action: 'shift.recompute_after_bill_change',
+    entityType: 'ShiftSession',
+    entityId: shift._id.toString(),
+    before,
+    after: { systemCashExpected: shift.systemCashExpected, systemTransferExpected: shift.systemTransferExpected, cashVariance: shift.cashVariance },
+  });
+  return shift;
 }
 
 export async function closeShift(input: {
@@ -173,24 +255,24 @@ export async function closeShift(input: {
   cashHandedIn: number;
 }) {
   const shift = await ShiftSession.findById(input.shiftSessionId);
-  if (!shift) throw ApiError.notFound('Shift session not found');
-  if (shift.status !== 'open') throw ApiError.conflict('Shift is not open');
+  if (!shift) throw ApiError.notFound('ไม่พบกะ');
+  if (shift.status !== 'open') throw ApiError.conflict('กะนี้ไม่ได้เปิดอยู่');
 
   // Once the shop uses a stock sheet, a shift cannot close without its "after" count.
   if ((await StockCountGroup.exists({ active: true })) && !(await ShiftStockCount.exists({ shiftSessionId: shift._id, phase: 'close' }))) {
-    throw ApiError.badRequest('Count the stock ("Stock หลังขาย") before closing the shift');
+    throw ApiError.badRequest('กรุณาบันทึก Stock หลังขายก่อนปิดกะ');
   }
 
   const totals = await computeShiftExpectedTotals(input.shiftSessionId);
   const cashVariance = input.closingCashCounted - totals.systemCashExpected;
 
   if (cashVariance !== 0 && !input.varianceReason) {
-    throw ApiError.badRequest('There is a cash variance — a reason is required to close the shift');
+    throw ApiError.badRequest('เงินสดที่นับได้ไม่ตรงกับยอดที่ควรมี กรุณาระบุเหตุผล');
   }
 
   const expectedHandedInPlusCarry = input.closingCashCounted;
   if (input.carryForwardFloat + input.cashHandedIn !== expectedHandedInPlusCarry) {
-    throw ApiError.badRequest('Carry-forward float + cash handed in must equal the counted cash total');
+    throw ApiError.badRequest('เงินทอนที่เหลือไว้ + เงินที่นำส่ง ต้องเท่ากับเงินสดที่นับได้');
   }
 
   shift.closedAt = new Date();
@@ -232,8 +314,8 @@ export async function closeShift(input: {
 
 export async function approveShiftClose(shiftSessionId: string, approvedBy: string) {
   const shift = await ShiftSession.findById(shiftSessionId);
-  if (!shift) throw ApiError.notFound('Shift session not found');
-  if (shift.status !== 'pending_review') throw ApiError.conflict('Shift is not pending review');
+  if (!shift) throw ApiError.notFound('ไม่พบกะ');
+  if (shift.status !== 'pending_review') throw ApiError.conflict('กะนี้ไม่ได้อยู่ในสถานะรออนุมัติ');
 
   shift.status = 'approved';
   shift.approvedBy = new Types.ObjectId(approvedBy);
@@ -255,8 +337,8 @@ export async function approveShiftClose(shiftSessionId: string, approvedBy: stri
 
 export async function rejectShiftClose(shiftSessionId: string, rejectedBy: string, reason: string) {
   const shift = await ShiftSession.findById(shiftSessionId);
-  if (!shift) throw ApiError.notFound('Shift session not found');
-  if (shift.status !== 'pending_review') throw ApiError.conflict('Shift is not pending review');
+  if (!shift) throw ApiError.notFound('ไม่พบกะ');
+  if (shift.status !== 'pending_review') throw ApiError.conflict('กะนี้ไม่ได้อยู่ในสถานะรออนุมัติ');
 
   shift.status = 'open';
   shift.rejectedReason = reason;
@@ -278,8 +360,8 @@ export async function rejectShiftClose(shiftSessionId: string, rejectedBy: strin
 /** Admin-only: reopen an already-approved shift to correct a mistake (spec B9). */
 export async function reopenShift(shiftSessionId: string, reopenedBy: string, reason: string) {
   const shift = await ShiftSession.findById(shiftSessionId);
-  if (!shift) throw ApiError.notFound('Shift session not found');
-  if (shift.status !== 'approved') throw ApiError.conflict('Only an approved shift can be reopened');
+  if (!shift) throw ApiError.notFound('ไม่พบกะ');
+  if (shift.status !== 'approved') throw ApiError.conflict('เปิดกะซ้ำได้เฉพาะกะที่อนุมัติแล้ว');
 
   const before = shift.toObject();
   shift.status = 'reopened';
@@ -351,6 +433,8 @@ export interface ShiftBill {
   netTotal: number;
   lines: ShiftBillLine[];
   payments: { method: string; amount: number }[];
+  edited: boolean; // replacement for a bill that was edited
+  orderStatus?: string; // online orders only
 }
 
 /**
@@ -358,16 +442,20 @@ export interface ShiftBill {
  * online (chat) orders logged while the shift was open, minus cancelled ones.
  */
 export async function loadShiftBills(shiftSessionId: Types.ObjectId | string): Promise<ShiftBill[]> {
-  const sales = await Sale.find({ shiftSessionId, status: 'completed' }).populate<{ soldBy: { name: string } | null }>('soldBy', 'name');
-  const orders = await Order.find({ shiftSessionId, orderStatus: { $ne: 'cancelled' } }).populate<{ createdBy: { name: string } | null }>('createdBy', 'name');
-  const saleItems = await SaleItem.find({ saleId: { $in: sales.map((s) => s._id) } });
-  const orderItems = await OrderItem.find({ orderId: { $in: orders.map((o) => o._id) } });
-  const payments = await Payment.find({
-    $or: [
-      { parentType: 'Sale', parentId: { $in: sales.map((s) => s._id) } },
-      { parentType: 'Order', parentId: { $in: orders.map((o) => o._id) } },
-    ],
-  });
+  const [sales, orders] = await Promise.all([
+    Sale.find({ shiftSessionId, status: 'completed' }).populate<{ soldBy: { name: string } | null }>('soldBy', 'name'),
+    Order.find({ shiftSessionId, orderStatus: { $ne: 'cancelled' } }).populate<{ createdBy: { name: string } | null }>('createdBy', 'name'),
+  ]);
+  const [saleItems, orderItems, payments] = await Promise.all([
+    SaleItem.find({ saleId: { $in: sales.map((s) => s._id) } }),
+    OrderItem.find({ orderId: { $in: orders.map((o) => o._id) } }),
+    Payment.find({
+      $or: [
+        { parentType: 'Sale', parentId: { $in: sales.map((s) => s._id) } },
+        { parentType: 'Order', parentId: { $in: orders.map((o) => o._id) } },
+      ],
+    }),
+  ]);
 
   const group = <T>(rows: T[], key: (r: T) => string) => {
     const map = new Map<string, T[]>();
@@ -407,6 +495,7 @@ export async function loadShiftBills(shiftSessionId: Types.ObjectId | string): P
       netTotal: s.netTotal,
       lines: linesOf(linesBySale, s._id.toString()),
       payments: pay(s._id.toString()),
+      edited: Boolean(s.replacesSaleId),
     })),
     ...orders.map((o) => ({
       id: o._id.toString(),
@@ -420,6 +509,8 @@ export async function loadShiftBills(shiftSessionId: Types.ObjectId | string): P
       netTotal: o.netTotal,
       lines: linesOf(linesByOrder, o._id.toString()),
       payments: pay(o._id.toString()),
+      edited: Boolean(o.replacesOrderId),
+      orderStatus: o.orderStatus,
     })),
   ];
   return bills.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || b.id.localeCompare(a.id));
@@ -439,8 +530,8 @@ export function sumByBucket(bills: ShiftBill[]) {
  * line totals before cart-level discounts; bill totals are what was charged.
  */
 export async function getShiftSoldItems(shiftSessionId: string) {
-  const shift = await ShiftSession.findById(shiftSessionId, { _id: 1 });
-  if (!shift) throw ApiError.notFound('Shift session not found');
+  const shift = await ShiftSession.findById(shiftSessionId, { _id: 1, status: 1, branchId: 1 });
+  if (!shift) throw ApiError.notFound('ไม่พบกะ');
 
   const bills = await loadShiftBills(shift._id);
   const allLines = bills.flatMap((b) => b.lines);
@@ -515,10 +606,13 @@ export async function getShiftSoldItems(shiftSessionId: string) {
 
   const { byBucket, total } = sumByBucket(bills);
   return {
+    shift: { status: shift.status, branchId: shift.branchId },
     products: productRows,
     bills: bills.map((b) => ({
       saleId: b.id,
       source: b.source,
+      edited: b.edited,
+      orderStatus: b.orderStatus ?? null,
       createdAt: b.createdAt,
       channel: b.channel,
       bucket: b.bucket,

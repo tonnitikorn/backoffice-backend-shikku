@@ -53,7 +53,7 @@ describe('Per-shift stock sheet and summary', () => {
         lines: [{ groupId: plano._id.toString(), countedQty: 20 }],
         userId: staff._id.toString(),
       }),
-    ).rejects.toThrow(/missing/);
+    ).rejects.toThrow(/ยังขาด/);
 
     await stockCountService.recordShiftStockCount({
       shiftSessionId: shiftId,
@@ -87,7 +87,7 @@ describe('Per-shift stock sheet and summary', () => {
         idempotencyKey: 'ssc-2-noreason',
         soldBy: staff._id.toString(),
       }),
-    ).rejects.toThrow(/reason/);
+    ).rejects.toThrow(/เหตุผล/);
     await saleService.createSale({
       branchId,
       shiftSessionId: shiftId,

@@ -4,7 +4,7 @@ import { ZodTypeAny } from 'zod';
 import { asyncHandler } from './asyncHandler';
 import { validateBody } from './validate';
 import { ApiError } from './ApiError';
-import { requireAuth, requireActiveUser, requireRole } from '../middleware/auth';
+import { requireAuth, requireActiveUser, requireRole, assertBranchAccess } from '../middleware/auth';
 import { Role } from '../config/constants';
 import { recordAudit } from '../services/auditService';
 
@@ -28,6 +28,8 @@ export function buildCrudRouter(opts: {
   /** Query-string keys that map 1:1 to an equality filter, e.g. ['branchId']. */
   filterFields?: string[];
   sort?: Record<string, 1 | -1>;
+  /** Documents carry a branchId: refuse non-admins from another branch on read, update and delete. */
+  branchScoped?: boolean;
   /** Extra fields merged into the body on create (e.g. recordedBy from the caller). */
   beforeCreate?: (req: Request, body: Record<string, unknown>) => Promise<Record<string, unknown>> | Record<string, unknown>;
   /** Return a message to block deletion, or null to allow it. */
@@ -45,6 +47,7 @@ export function buildCrudRouter(opts: {
     sort = { createdAt: -1 },
     beforeCreate,
     deleteGuard,
+    branchScoped = false,
   } = opts;
   const entityType = opts.entityType ?? model.modelName;
 
@@ -73,6 +76,7 @@ export function buildCrudRouter(opts: {
     asyncHandler(async (req, res) => {
       const doc = await model.findById(req.params.id);
       if (!doc) throw ApiError.notFound();
+      if (branchScoped) assertBranchAccess(req, doc.branchId);
       res.json({ item: doc });
     }),
   );
@@ -93,6 +97,11 @@ export function buildCrudRouter(opts: {
     requireRole(...writeRoles),
     validateBody(updateSchema),
     asyncHandler(async (req, res) => {
+      if (branchScoped) {
+        const current = await model.findById(req.params.id);
+        if (!current) throw ApiError.notFound();
+        assertBranchAccess(req, current.branchId);
+      }
       const doc = await model.findByIdAndUpdate(req.params.id, { $set: req.body }, { new: true, runValidators: true });
       if (!doc) throw ApiError.notFound();
       res.json({ item: doc });
@@ -105,6 +114,7 @@ export function buildCrudRouter(opts: {
     asyncHandler(async (req, res) => {
       const doc = await model.findById(req.params.id);
       if (!doc) throw ApiError.notFound();
+      if (branchScoped) assertBranchAccess(req, doc.branchId);
       if (deleteGuard) {
         const reason = await deleteGuard(doc);
         if (reason) throw ApiError.conflict(reason);

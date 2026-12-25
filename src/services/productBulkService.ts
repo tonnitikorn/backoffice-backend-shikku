@@ -12,6 +12,7 @@ import { buildSkuCode, deriveColorCode, expandRanges } from './skuGenerationServ
 import { ApiError } from '../utils/ApiError';
 import { Branch } from '../models/Branch';
 import { moveStock } from './inventoryService';
+import { addNewLensesToPowerGroups } from './stockCountService';
 
 /** Opening quantity for one model/color/power combination. */
 export interface StockEntryInput {
@@ -246,6 +247,7 @@ export async function bulkCreateProducts(input: BulkProductInput) {
       session,
     );
 
+    await addNewLensesToPowerGroups(products.map((p) => p._id), session);
     return { products, skuCount: skuDocs.length, stockQty };
   });
 }
@@ -259,7 +261,7 @@ export async function addColorsToProduct(
   extra: { powers?: number[]; branchId?: string; stock?: StockEntryInput[] } = {},
 ) {
   const product = await Product.findById(productId);
-  if (!product) throw ApiError.notFound('Product not found');
+  if (!product) throw ApiError.notFound('ไม่พบสินค้า');
 
   const existingVariants = await ProductVariant.find({ productId: product._id });
   const existingNames = new Set(existingVariants.map((v) => v.colorName?.toLowerCase()));
@@ -308,5 +310,83 @@ export async function addColorsToProduct(
     const skuIdByKey = new Map(planned.map((p, i) => [stockKey(0, colors[p.colorIndex!].name, p.power), createdSkus[i]._id]));
     const stockQty = await applyOpeningStock(extra.branchId, extra.stock, skuIdByKey, createdBy, session);
     return { variants, skuCount: planned.length, stockQty };
+  });
+}
+
+/**
+ * Adds new powers to an existing product: one SKU per color (plus "no color" when the
+ * product has no colors or has SKUs without one) for every power that color lacks,
+ * with optional opening stock — all in one transaction, like adding a product.
+ * Stock keys use model 0 and the color name (null for "no color").
+ */
+export async function addPowersToProduct(
+  productId: string,
+  powersInput: number[],
+  createdBy: string,
+  extra: { branchId?: string; stock?: StockEntryInput[] } = {},
+) {
+  const product = await Product.findById(productId);
+  if (!product) throw ApiError.notFound('ไม่พบสินค้า');
+  if (product.type !== 'contact_lens') throw ApiError.badRequest('เพิ่มค่าสายตาได้เฉพาะคอนแทคเลนส์');
+
+  const variants = await ProductVariant.find({ productId: product._id });
+  const skus = await ProductSku.find({ productId: product._id }).select('variantId power');
+  const targets: ({ _id: Types.ObjectId; colorName?: string; colorCode?: string } | null)[] = [
+    ...variants,
+    ...(variants.length === 0 || skus.some((s) => !s.variantId) ? [null] : []),
+  ];
+  const powers = mergePowers([], powersInput);
+  if (powers.length === 0) throw ApiError.badRequest('ต้องเลือกค่าสายตาอย่างน้อย 1 ค่า');
+
+  const format = await getSetting<string>(SETTING_KEYS.skuCodeFormat);
+  const cap = await getSetting<number>(SETTING_KEYS.skuGenerationCap);
+  const planned: { variant: (typeof targets)[number]; power: number; skuCode: string }[] = [];
+  for (const variant of targets) {
+    const have = new Set(
+      skus.filter((s) => String(s.variantId ?? '') === String(variant?._id ?? '') && s.power != null).map((s) => (s.power as number).toFixed(2)),
+    );
+    for (const power of powers) {
+      if (have.has(power.toFixed(2))) continue;
+      planned.push({ variant, power, skuCode: buildSkuCode(format, product.shortCode.toUpperCase(), power, variant?.colorCode) });
+    }
+  }
+  if (planned.length === 0) throw ApiError.badRequest('ไม่มี SKU ใหม่ให้สร้าง ค่าสายตาที่เลือกมีครบแล้ว');
+  if (planned.length > cap) throw ApiError.badRequest(`จะสร้าง ${planned.length} SKU เกินเพดาน ${cap} ต่อครั้ง`);
+  await assertBranch(extra.branchId, extra.stock);
+  const codes = planned.map((p) => p.skuCode);
+  const clash = await ProductSku.find({ $or: [{ skuCode: { $in: codes } }, { barcode: { $in: codes } }] }).select('skuCode');
+  if (clash.length > 0) {
+    const duplicates = clash.map((s) => s.skuCode);
+    throw ApiError.conflict(`รหัส SKU ซ้ำกับที่มีอยู่: ${duplicates.slice(0, 5).join(', ')}`, { duplicates });
+  }
+
+  return withTransaction(async (session) => {
+    const createdSkus = await ProductSku.insertMany(
+      planned.map((p) => ({
+        productId: product._id,
+        variantId: p.variant?._id,
+        skuCode: p.skuCode,
+        barcode: p.skuCode,
+        power: p.power,
+        priceRegular: priceForPower(product, p.power),
+        cost: product.defaultCost,
+        minStockLevel: product.defaultMinStockLevel,
+        unitOfMeasure: product.unitOfMeasure,
+      })),
+      { session },
+    );
+    await recordAudit(
+      {
+        userId: createdBy,
+        action: 'product.add_powers',
+        entityType: 'Product',
+        entityId: product._id.toString(),
+        after: { powers, skuCount: planned.length },
+      },
+      session,
+    );
+    const skuIdByKey = new Map(planned.map((p, i) => [stockKey(0, p.variant?.colorName ?? null, p.power), createdSkus[i]._id]));
+    const stockQty = await applyOpeningStock(extra.branchId, extra.stock, skuIdByKey, createdBy, session);
+    return { skuCount: planned.length, stockQty };
   });
 }

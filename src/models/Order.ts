@@ -27,6 +27,9 @@ export interface IOrder {
   couponId?: Types.ObjectId;
   createdBy: Types.ObjectId; // shop owner logging the chat order
   idempotencyKey: string;
+  // Edit trail: editing cancels the order and issues a replacement linked both ways.
+  replacedByOrderId?: Types.ObjectId;
+  replacesOrderId?: Types.ObjectId;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -60,6 +63,8 @@ const orderSchema = new Schema<IOrder>(
     couponId: { type: Schema.Types.ObjectId, ref: 'Coupon' },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     idempotencyKey: { type: String, required: true, unique: true },
+    replacedByOrderId: { type: Schema.Types.ObjectId, ref: 'Order' },
+    replacesOrderId: { type: Schema.Types.ObjectId, ref: 'Order' },
   },
   { timestamps: true },
 );

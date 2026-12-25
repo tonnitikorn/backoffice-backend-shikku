@@ -85,7 +85,9 @@ describe('Expenses', () => {
     expect(forbidden.status).toBe(403);
 
     const listB = await request(app).get('/api/expenses').query({ branchId: branchB._id.toString() }).set('Authorization', `Bearer ${token}`);
-    expect(listB.body.items).toHaveLength(0);
+    expect(listB.status).toBe(403);
+    const listA = await request(app).get('/api/expenses').query({ branchId: branchA._id.toString() }).set('Authorization', `Bearer ${token}`);
+    expect(listA.body.items).toHaveLength(1);
 
     const del = await request(app).delete(`/api/expenses/${create.body.item._id}`).set('Authorization', `Bearer ${token}`);
     expect(del.status).toBe(204);
@@ -242,6 +244,78 @@ describe('Bulk product creation (many models × colors × powers)', () => {
       .set('Authorization', `Bearer ${token}`)
       .send({ colors: [{ name: 'brown' }] });
     expect(dupColor.status).toBe(409);
+  });
+});
+
+describe('New lenses join the per-power count groups', () => {
+  test('a new 99/109 lens joins both power groups; a lens at another price does not', async () => {
+    const { StockCountGroup } = await import('../models/StockCountGroup');
+    const { token } = await makeUser('admin');
+    const tag = `${Date.now()}`.slice(-6);
+    const auth = { Authorization: `Bearer ${token}` };
+    const existing = await Product.create({ name: `Old ${tag}`, shortCode: `OD${tag}`, type: 'contact_lens', defaultPriceRegular: 9900, defaultPowerPriceRegular: 10900 });
+    const plano = await StockCountGroup.create({ name: `ปกติ ${tag}`, productIds: [existing._id], powerFilter: 'plano', sortOrder: 1 });
+    const power = await StockCountGroup.create({ name: `สั้น ${tag}`, productIds: [existing._id], powerFilter: 'non_plano', sortOrder: 2 });
+
+    const single = await request(app).post('/api/products').set(auth).send({ name: `New ${tag}`, shortCode: `NW${tag}`, type: 'contact_lens', defaultPriceRegular: 9900, defaultPowerPriceRegular: 10900 });
+    const bulk = await request(app).post('/api/products/bulk').set(auth).send({
+      models: [{ name: `Bulk ${tag}`, shortCode: `BK${tag}` }],
+      common: { type: 'contact_lens', defaultPriceRegular: 9900, defaultPowerPriceRegular: 10900 },
+      colors: [{ name: 'Brown' }],
+      powers: [0],
+    });
+    const other = await request(app).post('/api/products').set(auth).send({ name: `Clear ${tag}`, shortCode: `CL${tag}`, type: 'contact_lens', defaultPriceRegular: 17900 });
+    expect([single.status, bulk.status, other.status]).toEqual([201, 201, 201]);
+
+    for (const g of [plano, power]) {
+      const ids = (await StockCountGroup.findById(g._id))!.productIds.map(String);
+      expect(ids).toEqual(expect.arrayContaining([single.body.item._id, bulk.body.items[0]._id]));
+      expect(ids).not.toContain(other.body.item._id);
+    }
+    await StockCountGroup.deleteMany({ _id: { $in: [plano._id, power._id] } });
+  });
+});
+
+describe('Add powers to an existing product', () => {
+  test('creates the missing powers for every color with opening stock, skipping ones that exist', async () => {
+    const { Inventory } = await import('../models/Inventory');
+    const { token } = await makeUser('admin');
+    const branch = await makeBranch();
+    const tag = `${Date.now()}`.slice(-6);
+    const created = await request(app)
+      .post('/api/products/bulk')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        models: [{ name: `Plain ${tag}`, shortCode: `PL${tag}` }],
+        common: { type: 'contact_lens', defaultPriceRegular: 9900, defaultPowerPriceRegular: 10900 },
+        colors: [{ name: 'Brown' }, { name: 'Gray' }],
+        powers: [0],
+      });
+    const productId = created.body.items[0]._id;
+
+    const add = await request(app)
+      .post(`/api/products/${productId}/powers`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        powers: [0, -1, -2.5],
+        branchId: branch._id.toString(),
+        stock: [
+          { model: 0, color: 'Brown', power: -1, qty: 3 },
+          { model: 0, color: 'Gray', power: 0, qty: 9 }, // 0.00 already exists: ignored
+        ],
+      });
+    expect(add.status).toBe(201);
+    expect(add.body).toEqual({ skuCount: 4, stockQty: 3 });
+
+    const skus = await ProductSku.find({ productId });
+    expect(skus).toHaveLength(6);
+    const brownM1 = skus.find((s) => s.power === -1 && s.priceRegular === 10900)!;
+    expect(brownM1).toBeDefined();
+    const inv = await Inventory.find({ branchId: branch._id, skuId: { $in: skus.map((s) => s._id) } });
+    expect(inv.reduce((sum, i) => sum + i.qtyOnHand, 0)).toBe(3);
+
+    const again = await request(app).post(`/api/products/${productId}/powers`).set('Authorization', `Bearer ${token}`).send({ powers: [-1] });
+    expect(again.status).toBe(400);
   });
 });
 

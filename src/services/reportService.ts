@@ -2,6 +2,8 @@ import { Types } from 'mongoose';
 import { Sale } from '../models/Sale';
 import { SaleItem } from '../models/SaleItem';
 import { Order } from '../models/Order';
+import { OrderItem } from '../models/OrderItem';
+import { Product } from '../models/Product';
 import { Payment } from '../models/Payment';
 import { Refund } from '../models/Refund';
 import { Expense } from '../models/Expense';
@@ -12,6 +14,8 @@ import { ShiftSession } from '../models/ShiftSession';
 import { StockTransfer } from '../models/StockTransfer';
 import { getSetting } from './settingsService';
 import { SETTING_KEYS } from '../models/Setting';
+import { salesBucket } from '../config/constants';
+import { buildGroupResolver, getActiveGroups } from './stockCountService';
 
 function dayRangeFilter(from?: Date, to?: Date) {
   const filter: Record<string, unknown> = {};
@@ -133,10 +137,10 @@ export async function getShiftSalesReport(params: { branchId?: string; from: Dat
   ]);
   const saleToSession = new Map<string, string>();
   for (const r of saleRows) for (const id of r.saleIds) saleToSession.set(id.toString(), r._id.toString());
-  const paymentsBySession = new Map<string, { cash: number; transfer: number; qr: number; platform: number }>();
+  const paymentsBySession = new Map<string, { cash: number; transfer: number; qr: number; platform: number; online: number }>();
   for (const p of paymentRows) {
     const key = saleToSession.get(p._id.parentId.toString())!;
-    if (!paymentsBySession.has(key)) paymentsBySession.set(key, { cash: 0, transfer: 0, qr: 0, platform: 0 });
+    if (!paymentsBySession.has(key)) paymentsBySession.set(key, { cash: 0, transfer: 0, qr: 0, platform: 0, online: 0 });
     const entry = paymentsBySession.get(key)!;
     entry[p._id.method as keyof typeof entry] += p.amount;
   }
@@ -157,7 +161,7 @@ export async function getShiftSalesReport(params: { branchId?: string; from: Dat
     .map((r) => {
       const key = r._id.toString();
       const session = sessionMap.get(key);
-      const payments = paymentsBySession.get(key) ?? { cash: 0, transfer: 0, qr: 0, platform: 0 };
+      const payments = paymentsBySession.get(key) ?? { cash: 0, transfer: 0, qr: 0, platform: 0, online: 0 };
       const refundTotal = refundBySession.get(key) ?? 0;
       return {
         shiftSessionId: key,
@@ -191,15 +195,212 @@ export async function getShiftSalesReport(params: { branchId?: string; from: Dat
       acc.transfer += r.transfer;
       acc.qr += r.qr;
       acc.platform += r.platform;
+      acc.online += r.online;
       return acc;
     },
-    { shiftCount: 0, saleCount: 0, subtotal: 0, discountTotal: 0, netTotal: 0, refundTotal: 0, netAfterRefund: 0, cash: 0, transfer: 0, qr: 0, platform: 0 },
+    { shiftCount: 0, saleCount: 0, subtotal: 0, discountTotal: 0, netTotal: 0, refundTotal: 0, netAfterRefund: 0, cash: 0, transfer: 0, qr: 0, platform: 0, online: 0 },
   );
 
   return { summary, rows };
 }
 
+/**
+ * Owner's report: every approved shift opened in the range, with its takings per bucket, refunds and
+ * the cash/transfer check. Counts the same bills as the shift summary (POS sales + online orders).
+ */
+export async function getApprovedShiftReport(params: { branchId?: string; from: Date; to: Date }) {
+  const match: Record<string, unknown> = { status: 'approved', openedAt: { $gte: params.from, $lte: params.to } };
+  if (params.branchId) match.branchId = new Types.ObjectId(params.branchId);
+  const shifts = await ShiftSession.find(match)
+    .sort({ openedAt: -1 })
+    .populate<{ branchId: { _id: Types.ObjectId; name: string } | null }>('branchId', 'name')
+    .populate<{ userId: { name: string } | null }>('userId', 'name')
+    .populate<{ approvedBy: { name: string } | null }>('approvedBy', 'name')
+    .populate<{ shiftDefinitionId: { name: string; startTime: string; endTime: string } | null }>('shiftDefinitionId', 'name startTime endTime');
+  const ids = shifts.map((s) => s._id);
+
+  type ChannelRow = { _id: { shift: Types.ObjectId; channel?: string }; amount: number; count: number };
+  const byShiftAndChannel = { $group: { _id: { shift: '$shiftSessionId', channel: '$channel' }, amount: { $sum: '$netTotal' }, count: { $sum: 1 } } };
+  const [saleRows, orderRows, refundRows] = await Promise.all([
+    Sale.aggregate<ChannelRow>([{ $match: { shiftSessionId: { $in: ids }, status: 'completed' } }, byShiftAndChannel]),
+    Order.aggregate<ChannelRow>([{ $match: { shiftSessionId: { $in: ids }, orderStatus: { $ne: 'cancelled' } } }, byShiftAndChannel]),
+    Refund.aggregate<{ _id: Types.ObjectId; amount: number }>([
+      { $match: { shiftSessionId: { $in: ids }, status: 'approved' } },
+      { $group: { _id: '$shiftSessionId', amount: { $sum: '$totalRefundAmount' } } },
+    ]),
+  ]);
+  const takings = new Map(ids.map((id) => [id.toString(), { billCount: 0, store: 0, grab: 0, online: 0 }]));
+  for (const r of [...saleRows, ...orderRows]) {
+    const t = takings.get(r._id.shift.toString())!;
+    t.billCount += r.count;
+    t[salesBucket(r._id.channel)] += r.amount;
+  }
+  const refunds = new Map(refundRows.map((r) => [r._id.toString(), r.amount]));
+
+  const rows = shifts.map((s) => {
+    const id = s._id.toString();
+    const t = takings.get(id)!;
+    const refundTotal = refunds.get(id) ?? 0;
+    return {
+      shiftSessionId: id,
+      branch: s.branchId,
+      userName: s.userId?.name ?? null,
+      shiftDefinition: s.shiftDefinitionId ?? null,
+      openedAt: s.openedAt,
+      closedAt: s.closedAt ?? null,
+      approvedAt: s.approvedAt ?? null,
+      approvedByName: s.approvedBy?.name ?? null,
+      ...t,
+      refundTotal,
+      netTotal: t.store + t.grab + t.online - refundTotal,
+      cashExpected: s.systemCashExpected ?? null,
+      cashCounted: s.closingCashCounted ?? null,
+      cashVariance: s.cashVariance ?? null,
+      varianceReason: s.varianceReason ?? null,
+      transferExpected: s.systemTransferExpected ?? null,
+      transferCounted: s.closingTransferCounted ?? null,
+      editedAfterClose: Boolean(s.billsEditedAfterCloseAt),
+    };
+  });
+  const sum = (pick: (r: (typeof rows)[number]) => number) => rows.reduce((total, r) => total + pick(r), 0);
+  return {
+    summary: {
+      shiftCount: rows.length,
+      billCount: sum((r) => r.billCount),
+      netTotal: sum((r) => r.netTotal),
+      cashShort: sum((r) => Math.min(r.cashVariance ?? 0, 0)),
+      cashOver: sum((r) => Math.max(r.cashVariance ?? 0, 0)),
+      varianceCount: rows.filter((r) => r.cashVariance).length,
+    },
+    rows,
+  };
+}
+
 /** Best/worst sellers by qty and revenue, with remaining stock (spec item 17). */
+const SHEET_PREFIX = '[ชีท] ';
+/** Stock-sheet rows renamed since the import: old sheet name → current name. */
+const SHEET_RENAMED: Record<string, string> = { 'Fresh Tear': 'Comfort' };
+const compactName = (s: string) => s.toLowerCase().replace(/\s+/g, '');
+
+/**
+ * Sales per calendar day (Bangkok) and per product type. Types are the stock-sheet groups
+ * (สายตาปกติ, สายตาสั้น, เลนส์ใส, ...); a product in no group gets a row of its own.
+ * Counts the same bills as the shift summary: completed POS sales + online orders that are not cancelled.
+ * Free units are counted apart from sold ones. Line amounts are before whole-bill discounts and
+ * refunds, which are returned per day so the net total still adds up.
+ */
+export async function getSalesByTypeReport(params: { branchId?: string; from: Date; to: Date }) {
+  const match: Record<string, unknown> = { createdAt: { $gte: params.from, $lte: params.to } };
+  if (params.branchId) match.branchId = new Types.ObjectId(params.branchId);
+  const saleMatch = { ...match, status: 'completed' };
+  const orderMatch = { ...match, orderStatus: { $ne: 'cancelled' } };
+  const dayOf = (field: string) => ({ $dateToString: { format: '%Y-%m-%d', date: field, timezone: 'Asia/Bangkok' } });
+
+  type LineRow = { _id: { day: string; skuId: Types.ObjectId }; qty: number; freeQty: number; amount: number };
+  const linesPipeline = (filter: Record<string, unknown>, itemCollection: string, parentField: string) => [
+    { $match: filter },
+    { $lookup: { from: itemCollection, localField: '_id', foreignField: parentField, as: 'item' } },
+    { $unwind: '$item' },
+    {
+      $group: {
+        _id: { day: dayOf('$createdAt'), skuId: '$item.skuId' },
+        qty: { $sum: { $cond: [{ $eq: ['$item.unitPriceAtSale', 0] }, 0, '$item.qty'] } },
+        freeQty: { $sum: { $cond: [{ $eq: ['$item.unitPriceAtSale', 0] }, '$item.qty', 0] } },
+        amount: { $sum: '$item.lineTotal' },
+      },
+    },
+  ];
+  type DayRow = { _id: string; amount: number; count: number };
+  const perDay = (sum: string) => ({ $group: { _id: dayOf('$createdAt'), amount: { $sum: sum }, count: { $sum: 1 } } });
+
+  const [saleLines, orderLines, saleDays, orderDays, refundDays, groups] = await Promise.all([
+    Sale.aggregate<LineRow>(linesPipeline(saleMatch, SaleItem.collection.name, 'saleId')),
+    Order.aggregate<LineRow>(linesPipeline(orderMatch, OrderItem.collection.name, 'orderId')),
+    Sale.aggregate<DayRow>([{ $match: saleMatch }, perDay('$netTotal')]),
+    Order.aggregate<DayRow>([{ $match: orderMatch }, perDay('$netTotal')]),
+    Refund.aggregate<DayRow>([{ $match: { ...match, status: 'approved' } }, perDay('$totalRefundAmount')]),
+    getActiveGroups(),
+  ]);
+  const lines = [...saleLines, ...orderLines];
+
+  const skus = await ProductSku.find({ _id: { $in: lines.map((l) => l._id.skuId) } }, { productId: 1, power: 1 }).populate<{
+    productId: { _id: Types.ObjectId; name: string; type: string } | null;
+  }>('productId', 'name type');
+  const skuMap = new Map(skus.map((s) => [s._id.toString(), s]));
+  const lensIds = new Set((await Product.distinct('_id', { _id: { $in: groups.flatMap((g) => g.productIds) }, type: 'contact_lens' })).map(String));
+
+  type TypeRow = { key: string; name: string; unitLabel: string; isLens: boolean; qty: number; freeQty: number; amount: number };
+  const types = new Map<string, TypeRow>();
+  for (const g of groups) {
+    const isLens = g.productIds.length > 0 ? g.productIds.some((id) => lensIds.has(id.toString())) : g.unitLabel === 'คู่';
+    types.set(g._id.toString(), { key: g._id.toString(), name: g.name, unitLabel: g.unitLabel, isLens, qty: 0, freeQty: 0, amount: 0 });
+  }
+
+  const resolve = buildGroupResolver(groups);
+  /** Sales imported from the old sheet sit on "[ชีท] ..." products, which belong to the group of the same name. */
+  const sheetGroup = (name: string, power: number | undefined) => {
+    const item = name.slice(SHEET_PREFIX.length);
+    if (item === 'คอนแทคเลนส์') return groups.find((g) => g.powerFilter === (power === 0 ? 'plano' : 'non_plano'));
+    const names = [item, SHEET_RENAMED[item] ?? item].map(compactName);
+    return groups.find((g) => names.some((n) => compactName(g.name).includes(n)));
+  };
+  const typeOf = (skuId: Types.ObjectId): TypeRow => {
+    const sku = skuMap.get(skuId.toString());
+    const product = sku?.productId;
+    const group = sku && product ? (product.name.startsWith(SHEET_PREFIX) ? sheetGroup(product.name, sku.power) : resolve({ _id: sku._id, productId: product._id, power: sku.power })) : null;
+    const key = group?._id.toString() ?? product?._id.toString() ?? 'deleted';
+    if (!types.has(key)) {
+      const isLens = product?.type === 'contact_lens';
+      types.set(key, { key, name: product?.name ?? '(สินค้าถูกลบ)', unitLabel: isLens ? 'คู่' : 'ชิ้น', isLens, qty: 0, freeQty: 0, amount: 0 });
+    }
+    return types.get(key)!;
+  };
+
+  type Cell = { qty: number; freeQty: number; amount: number };
+  type Day = { date: string; billCount: number; lineAmount: number; billDiscount: number; refundTotal: number; netTotal: number; types: Record<string, Cell> };
+  const days = new Map<string, Day>();
+  const dayRow = (date: string) => {
+    if (!days.has(date)) days.set(date, { date, billCount: 0, lineAmount: 0, billDiscount: 0, refundTotal: 0, netTotal: 0, types: {} });
+    return days.get(date)!;
+  };
+  for (const l of lines) {
+    const type = typeOf(l._id.skuId);
+    const day = dayRow(l._id.day);
+    const cell = (day.types[type.key] ??= { qty: 0, freeQty: 0, amount: 0 });
+    for (const target of [type, cell]) {
+      target.qty += l.qty;
+      target.freeQty += l.freeQty;
+      target.amount += l.amount;
+    }
+    day.lineAmount += l.amount;
+  }
+  for (const r of [...saleDays, ...orderDays]) {
+    const day = dayRow(r._id);
+    day.billCount += r.count;
+    day.netTotal += r.amount;
+  }
+  for (const day of days.values()) day.billDiscount = day.lineAmount - day.netTotal;
+  for (const r of refundDays) {
+    const day = dayRow(r._id);
+    day.refundTotal += r.amount;
+    day.netTotal -= r.amount;
+  }
+
+  const dayRows = [...days.values()].sort((a, b) => a.date.localeCompare(b.date));
+  const sum = (pick: (d: Day) => number) => dayRows.reduce((s, d) => s + pick(d), 0);
+  return {
+    types: [...types.values()].sort((a, b) => Number(b.isLens) - Number(a.isLens)), // stable: keeps the stock-sheet order
+    days: dayRows,
+    summary: {
+      billCount: sum((d) => d.billCount),
+      lineAmount: sum((d) => d.lineAmount),
+      billDiscount: sum((d) => d.billDiscount),
+      refundTotal: sum((d) => d.refundTotal),
+      netTotal: sum((d) => d.netTotal),
+    },
+  };
+}
+
 export async function getProductPerformanceReport(params: { branchId?: string; from: Date; to: Date }) {
   const saleMatch: Record<string, unknown> = { status: 'completed', createdAt: { $gte: params.from, $lte: params.to } };
   if (params.branchId) saleMatch.branchId = new Types.ObjectId(params.branchId);
@@ -241,15 +442,16 @@ export async function getProfitReport(params: { branchId?: string; from: Date; t
     {
       $group: {
         _id: null,
-        revenue: { $sum: '$lineTotal' },
         cost: { $sum: { $multiply: ['$unitCostAtSale', '$qty'] } },
       },
     },
   ]);
-  const revenue = itemAgg[0]?.revenue ?? 0;
   const cogs = itemAgg[0]?.cost ?? 0;
 
-  const sales = await Sale.find(saleMatch);
+  // Revenue is before any discount: SaleItem.lineTotal is already net of line promotions and
+  // price overrides, so subtracting discountTotal from it would count those discounts twice.
+  const sales = await Sale.find(saleMatch).select('subtotal discountTotal');
+  const revenue = sales.reduce((s, x) => s + x.subtotal, 0);
   const discountTotal = sales.reduce((s, x) => s + x.discountTotal, 0);
 
   const expenseFilter: Record<string, unknown> = { date: { $gte: params.from, $lte: params.to } };
@@ -286,10 +488,14 @@ export async function getExpiryReport(branchId?: string) {
     { $sort: { expiryDate: 1 } },
   ]);
 
+  const skus = await ProductSku.find({ _id: { $in: rows.map((r) => r._id.skuId) } }).select('skuCode power productId').populate('productId', 'name');
+  const skuMap = new Map(skus.map((s) => [s._id.toString(), s]));
+
   const now = new Date();
   return rows.map((r) => ({
     branchId: r._id.branchId,
     skuId: r._id.skuId,
+    sku: skuMap.get(r._id.skuId.toString()) ?? null,
     lot: r._id.lot,
     expiryDate: r.expiryDate,
     qtyRemaining: r.lastBalance,
@@ -305,12 +511,21 @@ export async function getDeadStockReport(branchId?: string) {
 
   const invFilter: Record<string, unknown> = { qtyOnHand: { $gt: 0 } };
   if (branchId) invFilter.branchId = new Types.ObjectId(branchId);
-  const inventories = await Inventory.find(invFilter).populate('skuId');
+  const inventories = await Inventory.find(invFilter).populate({ path: 'skuId', populate: { path: 'productId', select: 'name' } });
+
+  // One grouped query: asking per SKU took minutes against a remote cluster.
+  const saleMatch: Record<string, unknown> = { type: 'sale_out' };
+  if (branchId) saleMatch.branchId = new Types.ObjectId(branchId);
+  const lastSales = await InventoryTransaction.aggregate<{ _id: { branchId: Types.ObjectId; skuId: Types.ObjectId }; at: Date }>([
+    { $match: saleMatch },
+    { $group: { _id: { branchId: '$branchId', skuId: '$skuId' }, at: { $max: '$createdAt' } } },
+  ]);
+  const lastSaleMap = new Map(lastSales.map((r) => [`${r._id.branchId}:${r._id.skuId}`, r.at]));
 
   const results = [];
   for (const inv of inventories) {
-    const lastSale = await InventoryTransaction.findOne({ branchId: inv.branchId, skuId: inv.skuId, type: 'sale_out' }).sort({ createdAt: -1 });
-    const lastSaleDate = lastSale?.createdAt;
+    const skuId = inv.populated('skuId') ?? inv.skuId;
+    const lastSaleDate = lastSaleMap.get(`${inv.branchId}:${skuId}`);
     if (!lastSaleDate || lastSaleDate <= cutoff) {
       results.push({
         branchId: inv.branchId,
@@ -347,8 +562,9 @@ export async function getSalesByTimeReport(params: { branchId?: string; from: Da
   const match: Record<string, unknown> = { status: 'completed', createdAt: { $gte: params.from, $lte: params.to } };
   if (params.branchId) match.branchId = new Types.ObjectId(params.branchId);
 
-  const dateExpr =
-    params.granularity === 'hour' ? { $hour: '$createdAt' } : params.granularity === 'weekday' ? { $dayOfWeek: '$createdAt' } : { $dayOfMonth: '$createdAt' };
+  // Shop-local clock: without a timezone MongoDB buckets by UTC, 7 hours off.
+  const at = { date: '$createdAt', timezone: 'Asia/Bangkok' };
+  const dateExpr = params.granularity === 'hour' ? { $hour: at } : params.granularity === 'weekday' ? { $dayOfWeek: at } : { $dayOfMonth: at };
 
   return Sale.aggregate([
     { $match: match },

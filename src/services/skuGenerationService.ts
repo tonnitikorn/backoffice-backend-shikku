@@ -26,7 +26,7 @@ export function encodePower(power: number): string {
 export function expandRanges(ranges: IPowerRange[]): number[] {
   const values = new Set<number>();
   for (const { from, to, step } of ranges) {
-    if (step <= 0) throw ApiError.badRequest('Range step must be positive');
+    if (step <= 0) throw ApiError.badRequest('ช่วงห่างของค่าสายตาต้องมากกว่า 0');
     const [lo, hi] = from <= to ? [from, to] : [to, from];
     // Work in integer hundredths to avoid float drift (e.g. 0.1 + 0.2).
     const loInt = Math.round(lo * 100);
@@ -91,11 +91,11 @@ export async function previewSkuGeneration(input: GenerateSkuInput): Promise<{
   exceedsCap: boolean;
 }> {
   const product = await Product.findById(input.productId);
-  if (!product) throw ApiError.notFound('Product not found');
+  if (!product) throw ApiError.notFound('ไม่พบสินค้า');
   let colorCode: string | undefined;
   if (input.variantId) {
     const variant = await ProductVariant.findById(input.variantId);
-    if (!variant) throw ApiError.notFound('Product variant not found');
+    if (!variant) throw ApiError.notFound('ไม่พบสีของสินค้า');
     colorCode = variant.colorCode;
   }
 
@@ -127,16 +127,16 @@ export async function previewSkuGeneration(input: GenerateSkuInput): Promise<{
 
 export async function generateSkus(input: GenerateSkuInput) {
   const product = await Product.findById(input.productId);
-  if (!product) throw ApiError.notFound('Product not found');
+  if (!product) throw ApiError.notFound('ไม่พบสินค้า');
 
   const preview = await previewSkuGeneration(input);
   if (preview.exceedsCap) {
     throw ApiError.badRequest(
-      `Generating ${preview.totalToCreate} new SKUs exceeds the per-run cap of ${preview.cap}`,
+      `สร้าง ${preview.totalToCreate} SKU เกินจำนวนสูงสุดต่อครั้ง (${preview.cap})`,
     );
   }
   if (preview.totalToCreate === 0) {
-    throw ApiError.badRequest('No new SKUs to create — all requested powers already exist');
+    throw ApiError.badRequest('ไม่มี SKU ใหม่ให้สร้าง ค่าสายตาที่เลือกมีครบแล้ว');
   }
 
   const format = input.codeFormat ?? (await getSetting<string>(SETTING_KEYS.skuCodeFormat));

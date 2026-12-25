@@ -1,4 +1,5 @@
 import { Types } from 'mongoose';
+import { ProductVariant } from '../models/ProductVariant';
 import { ProductSku, IProductSku } from '../models/ProductSku';
 import { Product } from '../models/Product';
 import { Inventory } from '../models/Inventory';
@@ -17,6 +18,7 @@ export function sanitizeSku(sku: IProductSku & { toObject?: () => IProductSku },
 export interface SkuSearchResult {
   sku: IProductSku;
   qtyOnHand: number;
+  colorName?: string;
 }
 
 /**
@@ -66,9 +68,11 @@ export async function searchSkus(params: {
 
   const skuIds = skus.map((s) => s._id);
   const inventories = await Inventory.find({ branchId, skuId: { $in: skuIds } });
+  const variants = await ProductVariant.find({ _id: { $in: skus.flatMap((s) => (s.variantId ? [s.variantId] : [])) } }, 'colorName').lean();
+  const colorMap = new Map(variants.map((v) => [v._id.toString(), v.colorName]));
   const qtyMap = new Map(inventories.map((i) => [i.skuId.toString(), i.qtyOnHand]));
 
-  return skus.map((sku) => ({ sku, qtyOnHand: qtyMap.get(sku._id.toString()) ?? 0 }));
+  return skus.map((sku) => ({ sku, qtyOnHand: qtyMap.get(sku._id.toString()) ?? 0, colorName: sku.variantId ? colorMap.get(sku.variantId.toString()) : undefined }));
 }
 
 export async function getLowStockSkus(branchId?: string) {
@@ -77,7 +81,13 @@ export async function getLowStockSkus(branchId?: string) {
   const match: Record<string, unknown> = {};
   if (branchId) match.branchId = new Types.ObjectId(branchId);
 
-  const inventories = await Inventory.find(match).populate('skuId');
+  const inventories = await Inventory.find(match).populate({
+    path: 'skuId',
+    populate: [
+      { path: 'productId', select: 'name' },
+      { path: 'variantId', select: 'colorName' },
+    ],
+  });
   const results = [];
   for (const inv of inventories) {
     const sku = inv.skuId as unknown as IProductSku;

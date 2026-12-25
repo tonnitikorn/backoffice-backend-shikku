@@ -37,6 +37,6 @@ describe('SKU generation (spec B5)', () => {
         ranges: [{ from: -1, to: -2, step: 0.25 }], // 5 values > cap of 3
         createdBy: admin._id.toString(),
       }),
-    ).rejects.toThrow(/exceeds the per-run cap/);
+    ).rejects.toThrow(/เกินจำนวนสูงสุดต่อครั้ง/);
   });
 });

@@ -41,5 +41,5 @@ export function errorHandler(err: unknown, req: Request, res: Response, _next: N
   }
 
   logger.error({ err }, 'Unhandled error');
-  return res.status(500).json({ error: { code: 'INTERNAL', message: 'Internal server error' } });
+  return res.status(500).json({ error: { code: 'INTERNAL', message: 'ระบบขัดข้อง กรุณาลองใหม่อีกครั้ง' } });
 }

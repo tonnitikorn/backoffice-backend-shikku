@@ -59,6 +59,7 @@ router.get(
 router.get(
   '/:id',
   asyncHandler(async (req, res) => {
+    await assertPurchaseScope(req, req.params.id);
     const result = await purchaseService.getPurchase(req.params.id);
     res.json(result);
   }),
@@ -67,9 +68,9 @@ router.get(
 /** Branch managers may only touch purchases of their own branches. */
 async function assertPurchaseScope(req: Request, purchaseId: string) {
   const purchase = await Purchase.findById(purchaseId);
-  if (!purchase) throw ApiError.notFound('Purchase not found');
+  if (!purchase) throw ApiError.notFound('ไม่พบใบรับสินค้า');
   if (req.authUser!.role !== 'admin' && !req.authUser!.branchIds.includes(purchase.branchId.toString())) {
-    throw ApiError.forbidden('You do not have access to this branch');
+    throw ApiError.forbidden('คุณไม่มีสิทธิ์เข้าถึงสาขานี้');
   }
 }
 
@@ -120,9 +121,9 @@ router.patch(
   validateBody(adjustSchema),
   asyncHandler(async (req, res) => {
     const purchase = await Purchase.findById(req.params.id);
-    if (!purchase || purchase.status !== 'confirmed') throw ApiError.badRequest('Purchase must be confirmed to adjust');
+    if (!purchase || purchase.status !== 'confirmed') throw ApiError.badRequest('ต้องยืนยันใบรับสินค้าก่อนจึงจะปรับยอดได้');
     const item = await PurchaseItem.findById(req.params.itemId);
-    if (!item || item.purchaseId.toString() !== purchase._id.toString()) throw ApiError.notFound('Purchase item not found');
+    if (!item || item.purchaseId.toString() !== purchase._id.toString()) throw ApiError.notFound('ไม่พบรายการในใบรับสินค้า');
 
     const before = item.toObject();
     const newQty = req.body.newQty ?? item.qty;

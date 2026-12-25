@@ -1,16 +1,18 @@
-export const ROLES = ['admin', 'branch_manager', 'staff'] as const;
+export const ROLES = ['admin', 'branch_manager', 'staff', 'accountant'] as const;
 export type Role = (typeof ROLES)[number];
 
-export const SALE_CHANNELS = ['store', 'grab', 'line', 'facebook', 'ig', 'other'] as const;
+export const SALE_CHANNELS = ['store', 'grab', 'online', 'line', 'facebook', 'ig', 'other'] as const;
 export type SaleChannel = (typeof SALE_CHANNELS)[number];
 
-/** How shift summaries split the money: walk-in, Grab, and everything sold over chat (LINE/FB/IG/other). */
+/** How shift summaries split the money: walk-in, Grab, and everything sold over chat (online/LINE/FB/IG/other). */
 export type SalesBucket = 'store' | 'grab' | 'online';
 export const salesBucket = (channel: string | undefined): SalesBucket => (!channel || channel === 'store' ? 'store' : channel === 'grab' ? 'grab' : 'online');
 
 // 'platform' = collected by a delivery/marketplace platform (e.g. Grab); never lands in the drawer or shop account.
-export const PAYMENT_METHODS = ['cash', 'transfer', 'qr', 'platform'] as const;
+// 'online' = paid through the online channel (chat sales rung up at the POS); kept out of the shift's cash and transfer totals.
+export const PAYMENT_METHODS = ['cash', 'transfer', 'qr', 'platform', 'online'] as const;
 export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
+export const PAYMENT_METHOD_LABEL: Record<PaymentMethod, string> = { cash: 'เงินสด', transfer: 'โอน', qr: ' QR', platform: 'แพลตฟอร์ม (Grab)', online: ' Online' };
 
 export const INVENTORY_TXN_TYPES = [
   'purchase_in',
@@ -68,8 +70,12 @@ export type ShiftSessionStatus = (typeof SHIFT_SESSION_STATUSES)[number];
 export const CASH_MOVEMENT_TYPES = ['cash_in', 'cash_out', 'deposit'] as const;
 export type CashMovementType = (typeof CASH_MOVEMENT_TYPES)[number];
 
-export const PROMOTION_TYPES = ['percent', 'amount', 'buy_x_get_y', 'spend_x_get_y', 'coupon'] as const;
+// buy_x_get_y = the cheapest units already on the bill are free; buy_x_get_gift = chosen products are given away.
+export const PROMOTION_TYPES = ['percent', 'amount', 'buy_x_get_y', 'buy_x_get_gift', 'spend_x_get_y', 'coupon'] as const;
 export type PromotionType = (typeof PROMOTION_TYPES)[number];
+/** Which items count towards "buy X" of a gift promotion. */
+export const PROMOTION_BUY_SCOPES = ['lens', 'all', 'products'] as const;
+export type PromotionBuyScope = (typeof PROMOTION_BUY_SCOPES)[number];
 
 export const STOCK_CHANNEL_MODES = ['shared', 'split'] as const;
 export type StockChannelMode = (typeof STOCK_CHANNEL_MODES)[number];
@@ -180,6 +186,32 @@ export const DEFAULT_PERMISSIONS = {
     receiveStockTransfer: false,
     approveRefund: false,
     createRefundRequest: true,
+    approveShiftClose: false,
+    editPastShiftClose: false,
+    manageShiftSchedule: false,
+    viewShiftScheduleAll: false,
+    viewOwnReportsOnly: true,
+  },
+  // Accounting team: sees only /api/accounting (enforced by middleware/accountantScope), never POS, stock or cost.
+  accountant: {
+    manageUsers: false,
+    manageBranches: false,
+    manageSystemSettings: false,
+    sellInStore: false,
+    sellOnline: false,
+    viewCost: false,
+    editCost: false,
+    editMainPrice: false,
+    deleteStock: false,
+    editPastSales: false,
+    reportsHistoryDays: 0,
+    receivePurchase: false,
+    adjustStock: false,
+    deleteStockTransfer: false,
+    createStockTransfer: false,
+    receiveStockTransfer: false,
+    approveRefund: false,
+    createRefundRequest: false,
     approveShiftClose: false,
     editPastShiftClose: false,
     manageShiftSchedule: false,

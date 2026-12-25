@@ -1,4 +1,4 @@
-import { Types } from 'mongoose';
+import { ClientSession, Types } from 'mongoose';
 import { StockCountGroup, IStockCountGroup, PowerFilter } from '../models/StockCountGroup';
 import { ShiftStockCount, StockCountPhase } from '../models/ShiftStockCount';
 import { ShiftSession } from '../models/ShiftSession';
@@ -69,14 +69,14 @@ export async function recordShiftStockCount(input: {
   userId: string;
 }) {
   const shift = await ShiftSession.findById(input.shiftSessionId);
-  if (!shift) throw ApiError.notFound('Shift session not found');
-  if (shift.status !== 'open') throw ApiError.conflict('Stock can only be counted while the shift is open');
+  if (!shift) throw ApiError.notFound('ไม่พบกะ');
+  if (shift.status !== 'open') throw ApiError.conflict('นับสต๊อกได้เฉพาะตอนที่กะเปิดอยู่');
 
   const groups = await getActiveGroups();
-  if (groups.length === 0) throw ApiError.badRequest('No stock count groups are set up yet');
+  if (groups.length === 0) throw ApiError.badRequest('ยังไม่ได้ตั้งค่ากลุ่มนับสต๊อก');
   const counted = new Map(input.lines.map((l) => [l.groupId, l.countedQty]));
   const missing = groups.filter((g) => !counted.has(g._id.toString()));
-  if (missing.length > 0) throw ApiError.badRequest(`Please count every group — missing: ${missing.map((g) => g.name).join(', ')}`);
+  if (missing.length > 0) throw ApiError.badRequest(`กรุณานับให้ครบทุกกลุ่ม ยังขาด: ${missing.map((g) => g.name).join(', ')}`);
 
   const systemQty = await getSystemQtyByGroup(shift.branchId, groups);
   const lines = groups.map((g) => ({
@@ -115,6 +115,29 @@ function mode(values: number[]) {
   return [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
 }
 
+/**
+ * New contact lenses join the per-power groups (e.g. "สายตาปกติ 99฿" / "สายตาสั้น 109฿") when their
+ * 0.00 price and power price match what most products in that group charge. Without this a new
+ * model gets its own row in the stock count and the daily sales-by-type report.
+ */
+export async function addNewLensesToPowerGroups(productIds: Types.ObjectId[], session?: ClientSession) {
+  if (productIds.length === 0) return;
+  const priceKey = (p: { defaultPriceRegular: number; defaultPowerPriceRegular?: number | null }) =>
+    `${p.defaultPriceRegular}|${p.defaultPowerPriceRegular ?? p.defaultPriceRegular}`;
+  const lenses = await Product.find({ _id: { $in: productIds }, type: 'contact_lens' }, { defaultPriceRegular: 1, defaultPowerPriceRegular: 1 }).session(session ?? null);
+  if (lenses.length === 0) return;
+  const groups = await StockCountGroup.find({ active: true, powerFilter: { $in: ['plano', 'non_plano'] } }).session(session ?? null);
+  for (const g of groups) {
+    const members = await Product.find({ _id: { $in: g.productIds }, active: true }, { defaultPriceRegular: 1, defaultPowerPriceRegular: 1 }).session(session ?? null);
+    if (members.length === 0) continue;
+    const counts = new Map<string, number>();
+    for (const m of members) counts.set(priceKey(m), (counts.get(priceKey(m)) ?? 0) + 1);
+    const usual = [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0];
+    const joining = lenses.filter((l) => priceKey(l) === usual).map((l) => l._id);
+    if (joining.length > 0) await StockCountGroup.updateOne({ _id: g._id }, { $addToSet: { productIds: { $each: joining } } }, { session });
+  }
+}
+
 const baht = (satang: number | undefined) => (satang === undefined ? '' : ` ${Math.round(satang / 100)}฿`);
 
 /**
@@ -124,7 +147,7 @@ const baht = (satang: number | undefined) => (satang === undefined ? '' : ` ${Ma
  * product when uncategorised); accessories are counted per product.
  */
 export async function createDefaultGroups(userId: string) {
-  if (await StockCountGroup.exists({})) throw ApiError.conflict('Stock count groups already exist — edit them instead');
+  if (await StockCountGroup.exists({})) throw ApiError.conflict('มีกลุ่มนับสต๊อกอยู่แล้ว ให้แก้ไขของเดิมแทน');
 
   const products = await Product.find({ active: true }).populate<{ categoryId: { _id: Types.ObjectId; name: string } | null }>('categoryId', 'name');
   const skus = await ProductSku.find({ productId: { $in: products.map((p) => p._id) }, active: true }, { productId: 1, power: 1, priceRegular: 1 });
@@ -215,6 +238,9 @@ async function findPreviousClose(shift: { branchId: Types.ObjectId; openedAt: Da
   return { session, count: closes.find((c) => c.shiftSessionId.equals(session._id))! };
 }
 
+/** Order of sales lines in the shift summary: the shop's own sales first, then Grab, then online. */
+const BUCKET_ORDER: Record<string, number> = { store: 0, grab: 1, online: 2 };
+
 const net = (m: GroupMovement | undefined) => (m ? m.stockIn - m.saleOut - m.otherOut : 0);
 
 /**
@@ -225,26 +251,30 @@ const net = (m: GroupMovement | undefined) => (m ? m.stockIn - m.saleOut - m.oth
  * Expected values are computed up to the moment of counting (or now, if not counted yet).
  */
 export async function getCountReference(shiftSessionId: string | Types.ObjectId) {
-  const shift = await ShiftSession.findById(shiftSessionId, { branchId: 1, openedAt: 1 });
-  if (!shift) throw ApiError.notFound('Shift session not found');
-  const groups = await getActiveGroups();
+  const [shift, groups, counts, bills] = await Promise.all([
+    ShiftSession.findById(shiftSessionId, { branchId: 1, openedAt: 1 }),
+    getActiveGroups(),
+    ShiftStockCount.find({ shiftSessionId }),
+    loadShiftBills(shiftSessionId),
+  ]);
+  if (!shift) throw ApiError.notFound('ไม่พบกะ');
   const resolve = buildGroupResolver(groups);
-  const counts = await ShiftStockCount.find({ shiftSessionId: shift._id });
   const open = counts.find((c) => c.phase === 'open');
   const close = counts.find((c) => c.phase === 'close');
   const now = new Date();
 
-  const prev = await findPreviousClose(shift);
   const openAt = open?.countedAt ?? now;
-  const sincePrev = prev ? await movementByGroup(shift.branchId, prev.count.countedAt, openAt, resolve) : new Map<string, GroupMovement>();
-  const sinceOpen = open ? await movementByGroup(shift.branchId, open.countedAt, close?.countedAt ?? now, resolve) : new Map<string, GroupMovement>();
+  const noMovement = new Map<string, GroupMovement>();
+  const items = bills.flatMap((bill) => bill.lines.map((line) => ({ ...line, bucket: bill.bucket })));
+  const [{ prev, sincePrev }, sinceOpen, itemSkus] = await Promise.all([
+    findPreviousClose(shift).then(async (prev) => ({ prev, sincePrev: prev ? await movementByGroup(shift.branchId, prev.count.countedAt, openAt, resolve) : noMovement })),
+    open ? movementByGroup(shift.branchId, open.countedAt, close?.countedAt ?? now, resolve) : noMovement,
+    ProductSku.find({ _id: { $in: [...new Set(items.map((i) => i.skuId.toString()))] } }, { productId: 1, power: 1 }),
+  ]);
   const prevQty = new Map(prev?.count.lines.map((l) => [l.groupId.toString(), l.countedQty]) ?? []);
   const openQty = new Map(open?.lines.map((l) => [l.groupId.toString(), l.countedQty]) ?? []);
 
   // What happened to each group this shift, for the note column of the "after" sheet (ขาย 6 · grab 2 · แถม 2 · เติม 6).
-  const bills = await loadShiftBills(shift._id);
-  const items = bills.flatMap((bill) => bill.lines.map((line) => ({ ...line, bucket: bill.bucket })));
-  const itemSkus = await ProductSku.find({ _id: { $in: [...new Set(items.map((i) => i.skuId.toString()))] } }, { productId: 1, power: 1 });
   const itemGroup = new Map(itemSkus.map((x) => [x._id.toString(), resolve(x)?._id.toString()]));
   const activity = new Map<string, { sold: Record<string, number>; giveaway: number }>();
   for (const i of items) {
@@ -288,16 +318,18 @@ export async function getCountReference(shiftSessionId: string | Types.ObjectId)
  * stock went missing or was miscounted across the handover.
  */
 export async function getHandover(shiftSessionId: string | Types.ObjectId) {
-  const shift = await ShiftSession.findById(shiftSessionId, { branchId: 1, openedAt: 1 });
-  if (!shift) throw ApiError.notFound('Shift session not found');
-  const open = await ShiftStockCount.findOne({ shiftSessionId: shift._id, phase: 'open' });
+  const [shift, open, groups] = await Promise.all([
+    ShiftSession.findById(shiftSessionId, { branchId: 1, openedAt: 1 }),
+    ShiftStockCount.findOne({ shiftSessionId, phase: 'open' }),
+    getActiveGroups(),
+  ]);
+  if (!shift) throw ApiError.notFound('ไม่พบกะ');
   if (!open) return null;
 
   const prev = await findPreviousClose(shift);
   if (!prev) return { previous: null, lines: [], mismatchCount: 0 };
   const { session: prevSession, count: prevClose } = prev;
 
-  const groups = await getActiveGroups();
   const movement = await movementByGroup(shift.branchId, prevClose.countedAt, open.countedAt, buildGroupResolver(groups));
   const prevQty = new Map(prevClose.lines.map((l) => [l.groupId.toString(), l.countedQty]));
 
@@ -331,20 +363,27 @@ export async function getHandover(shiftSessionId: string | Types.ObjectId) {
  * movements in between, and the cash position.
  */
 export async function getShiftSummary(shiftSessionId: string) {
-  const shift = await ShiftSession.findById(shiftSessionId)
-    .populate<{ userId: { _id: Types.ObjectId; name: string } }>('userId', 'name')
-    .populate<{ branchId: { _id: Types.ObjectId; name: string } }>('branchId', 'name')
-    .populate<{ shiftDefinitionId: { name: string; startTime: string; endTime: string } | null }>('shiftDefinitionId', 'name startTime endTime');
-  if (!shift) throw ApiError.notFound('Shift session not found');
+  // Everything that doesn't depend on another result is asked for at once: each trip to the database costs ~0.1s.
+  const [shift, groups, bills, refunds, counts, cash, handover] = await Promise.all([
+    ShiftSession.findById(shiftSessionId)
+      .populate<{ userId: { _id: Types.ObjectId; name: string } }>('userId', 'name')
+      .populate<{ branchId: { _id: Types.ObjectId; name: string } }>('branchId', 'name')
+      .populate<{ shiftDefinitionId: { name: string; startTime: string; endTime: string } | null }>('shiftDefinitionId', 'name startTime endTime'),
+    getActiveGroups(),
+    loadShiftBills(shiftSessionId),
+    Refund.find({ shiftSessionId, status: 'approved' }),
+    ShiftStockCount.find({ shiftSessionId }).populate<{ countedBy: { name: string } }>('countedBy', 'name'),
+    computeShiftExpectedTotals(shiftSessionId),
+    getHandover(shiftSessionId),
+  ]);
+  if (!shift) throw ApiError.notFound('ไม่พบกะ');
 
-  const groups = await getActiveGroups();
   const resolve = buildGroupResolver(groups);
   const groupOrder = new Map(groups.map((g, i) => [g._id.toString(), i]));
 
   // --- Sales, tallied like the notebook -----------------------------------------
   // POS bills plus online (chat) orders logged during the shift. Rows are split by
   // bucket — หน้าร้าน / Grab / online — rather than by individual chat channel.
-  const bills = await loadShiftBills(shift._id);
   const items = bills.flatMap((b) => b.lines.map((line) => ({ ...line, channel: b.bucket as string })));
   const skus = await ProductSku.find({ _id: { $in: items.map((i) => i.skuId) } }).populate<{ productId: { _id: Types.ObjectId; name: string; type: string } }>(
     'productId',
@@ -385,6 +424,9 @@ export async function getShiftSummary(shiftSessionId: string) {
     if (item.oversoldQty) {
       oversold.push({ skuCode: sku?.skuCode ?? '-', productName: product?.name ?? '-', power: sku?.power, qty: item.oversoldQty, channel });
     }
+    if (item.unitPriceAtSale === 0 && item.priceOverrideReason === undefined) {
+      giveaways.push({ skuCode: sku?.skuCode ?? '-', productName: product?.name ?? '-', qty: item.qty, reason: 'โปรโมชั่น', channel });
+    }
     if (item.priceOverrideReason !== undefined) {
       const row = { skuCode: sku?.skuCode ?? '-', productName: product?.name ?? '-', qty: item.qty, reason: item.priceOverrideReason };
       if (item.unitPriceAtSale === 0) giveaways.push({ ...row, channel });
@@ -395,19 +437,17 @@ export async function getShiftSummary(shiftSessionId: string) {
   const salesLines = [...tallies.values()].sort(
     (a, b) =>
       Number(b.isLens) - Number(a.isLens) ||
+      (BUCKET_ORDER[a.channel] ?? 9) - (BUCKET_ORDER[b.channel] ?? 9) ||
       (a.groupId ? (groupOrder.get(a.groupId) ?? 999) : 999) - (b.groupId ? (groupOrder.get(b.groupId) ?? 999) : 999) ||
-      (a.channel === 'store' ? 0 : 1) - (b.channel === 'store' ? 0 : 1) ||
-      a.channel.localeCompare(b.channel) ||
       b.unitPrice - a.unitPrice,
   );
 
-  const byPayment: Record<string, number> = { cash: 0, transfer: 0, qr: 0, platform: 0 };
+  const byPayment: Record<string, number> = { cash: 0, transfer: 0, qr: 0, platform: 0, online: 0 };
   for (const p of bills.flatMap((b) => b.payments)) byPayment[p.method] = (byPayment[p.method] ?? 0) + p.amount;
   const byChannel: Record<string, number> = {};
   for (const b of bills) byChannel[b.channel] = (byChannel[b.channel] ?? 0) + b.netTotal;
   const { byBucket } = sumByBucket(bills);
 
-  const refunds = await Refund.find({ shiftSessionId: shift._id, status: 'approved' });
   const refundTotal = refunds.reduce((sum, r) => sum + r.totalRefundAmount, 0);
 
   const lens = salesLines.filter((l) => l.isLens);
@@ -431,7 +471,6 @@ export async function getShiftSummary(shiftSessionId: string) {
   };
 
   // --- Stock sheet: before → movements → after ----------------------------------
-  const counts = await ShiftStockCount.find({ shiftSessionId: shift._id }).populate<{ countedBy: { name: string } }>('countedBy', 'name');
   const openCount = counts.find((c) => c.phase === 'open') ?? null;
   const closeCount = counts.find((c) => c.phase === 'close') ?? null;
   const openQty = new Map(openCount?.lines.map((l) => [l.groupId.toString(), l.countedQty]) ?? []);
@@ -442,7 +481,6 @@ export async function getShiftSummary(shiftSessionId: string) {
   const windowEnd = closeCount?.countedAt ?? shift.closedAt ?? new Date();
   const movement = await movementByGroup(shift.branchId._id, windowStart, windowEnd, resolve);
 
-  const systemNow = await getSystemQtyByGroup(shift.branchId._id, groups);
   const stock = groups.map((g) => {
     const gid = g._id.toString();
     const m = movement.get(gid) ?? { saleOut: 0, stockIn: 0, otherOut: 0 };
@@ -461,11 +499,8 @@ export async function getShiftSummary(shiftSessionId: string) {
       expectedAfter: expectedAfter ?? null,
       after: after ?? null,
       variance: after !== undefined && expectedAfter !== undefined ? after - expectedAfter : null,
-      systemNow: systemNow.get(gid) ?? 0,
     };
   });
-
-  const cash = await computeShiftExpectedTotals(shift._id.toString());
 
   return {
     shift: {
@@ -490,7 +525,7 @@ export async function getShiftSummary(shiftSessionId: string) {
     overrides,
     totals,
     stock,
-    handover: await getHandover(shift._id),
+    handover,
     stockCounts: {
       open: openCount ? { countedAt: openCount.countedAt, countedBy: openCount.countedBy?.name ?? null, note: openCount.note ?? null } : null,
       close: closeCount ? { countedAt: closeCount.countedAt, countedBy: closeCount.countedBy?.name ?? null, note: closeCount.note ?? null } : null,

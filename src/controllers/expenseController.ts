@@ -21,11 +21,12 @@ export default buildCrudRouter({
   writeRoles: ['admin', 'branch_manager'],
   searchFields: ['description'],
   filterFields: ['branchId', 'category'],
+  branchScoped: true,
   sort: { date: -1, createdAt: -1 },
   beforeCreate: (req, body) => {
     const branchId = body.branchId as string;
     if (req.authUser!.role !== 'admin' && !req.authUser!.branchIds.includes(branchId)) {
-      throw ApiError.forbidden('You do not have access to this branch');
+      throw ApiError.forbidden('คุณไม่มีสิทธิ์เข้าถึงสาขานี้');
     }
     return { ...body, recordedBy: req.authUser!.id };
   },

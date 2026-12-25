@@ -49,10 +49,10 @@ export function verifyRefreshToken(token: string): { sub: string; tokenVersion: 
 
 export async function login(email: string, password: string) {
   const user = await User.findOne({ email: email.toLowerCase(), active: true }).select('+passwordHash');
-  if (!user) throw ApiError.unauthorized('Invalid email or password');
+  if (!user) throw ApiError.unauthorized('อีเมลหรือรหัสผ่านไม่ถูกต้อง');
 
   const ok = await verifyPassword(password, user.passwordHash);
-  if (!ok) throw ApiError.unauthorized('Invalid email or password');
+  if (!ok) throw ApiError.unauthorized('อีเมลหรือรหัสผ่านไม่ถูกต้อง');
 
   user.lastLoginAt = new Date();
   await user.save();
@@ -69,13 +69,13 @@ export async function refresh(refreshToken: string) {
   try {
     decoded = verifyRefreshToken(refreshToken);
   } catch {
-    throw ApiError.unauthorized('Invalid refresh token');
+    throw ApiError.unauthorized('เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่');
   }
 
   const user = await User.findById(decoded.sub);
-  if (!user || !user.active) throw ApiError.unauthorized('Invalid refresh token');
+  if (!user || !user.active) throw ApiError.unauthorized('เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่');
   if (user.refreshTokenVersion !== decoded.tokenVersion) {
-    throw ApiError.unauthorized('Refresh token revoked');
+    throw ApiError.unauthorized('เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่');
   }
 
   return {

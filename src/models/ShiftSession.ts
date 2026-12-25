@@ -33,6 +33,9 @@ export interface IShiftSession {
   reopenedBy?: Types.ObjectId;
   reopenedAt?: Date;
 
+  /** Last time a bill was voided/edited after the shift closed; expected totals and variance were recomputed then. */
+  billsEditedAfterCloseAt?: Date;
+
   createdAt: Date;
   updatedAt: Date;
 }
@@ -68,6 +71,7 @@ const shiftSessionSchema = new Schema<IShiftSession>(
 
     reopenedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     reopenedAt: { type: Date },
+    billsEditedAfterCloseAt: { type: Date },
   },
   { timestamps: true },
 );

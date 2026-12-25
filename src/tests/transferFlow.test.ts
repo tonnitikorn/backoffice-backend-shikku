@@ -75,6 +75,6 @@ describe('Stock transfer 3-state flow (spec B7)', () => {
         items: [{ itemId: items[0]._id.toString(), qtyReceived: 3 }],
         userId: admin._id.toString(),
       }),
-    ).rejects.toThrow(/reason is required/);
+    ).rejects.toThrow(/ระบุเหตุผล/);
   });
 });

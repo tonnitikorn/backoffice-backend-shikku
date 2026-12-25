@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { Router } from 'express';
 import { Promotion } from '../models/Promotion';
 import { Coupon } from '../models/Coupon';
-import { PROMOTION_TYPES, SALE_CHANNELS } from '../config/constants';
+import { PROMOTION_BUY_SCOPES, PROMOTION_TYPES, SALE_CHANNELS } from '../config/constants';
 import { buildCrudRouter } from '../utils/crudFactory';
 import { asyncHandler } from '../utils/asyncHandler';
 import { validateBody } from '../utils/validate';
@@ -23,7 +23,7 @@ const promotionSchema = z.object({
   scopeSkuIds: z.array(z.string()).optional(),
   scopeMemberLevelIds: z.array(z.string()).optional(),
   startAt: z.string(),
-  endAt: z.string(),
+  endAt: z.string().nullable(), // null = no end date
   stackable: z.boolean().optional(),
   config: z
     .object({
@@ -31,6 +31,9 @@ const promotionSchema = z.object({
       amountOff: z.number().optional(),
       buyQty: z.number().optional(),
       getQty: z.number().optional(),
+      buyScope: z.enum(PROMOTION_BUY_SCOPES).optional(),
+      buyProductIds: z.array(z.string()).optional(),
+      giftProductIds: z.array(z.string()).optional(),
       spendThreshold: z.number().optional(),
       spendDiscountAmount: z.number().optional(),
     })
@@ -38,10 +41,19 @@ const promotionSchema = z.object({
   active: z.boolean().optional(),
 });
 
+/** A gift promotion that cannot work (no gift, zero quantity) is refused when it is saved, not at the counter. */
+function assertGiftConfig(body: { type?: string; config?: z.infer<typeof promotionSchema>['config'] }, ctx: z.RefinementCtx) {
+  if (body.type !== 'buy_x_get_gift') return;
+  const c = body.config ?? {};
+  const whole = (n: number | undefined) => n !== undefined && Number.isInteger(n) && n >= 1;
+  const valid = whole(c.buyQty) && whole(c.getQty) && Boolean(c.buyScope) && (c.giftProductIds?.length ?? 0) > 0 && (c.buyScope !== 'products' || (c.buyProductIds?.length ?? 0) > 0);
+  if (!valid) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['config'], message: 'ระบุจำนวนที่ต้องซื้อ จำนวนที่แถม และเลือกสินค้าให้ครบ' });
+}
+
 const promotionRouter = buildCrudRouter({
   model: Promotion,
-  createSchema: promotionSchema,
-  updateSchema: promotionSchema.partial(),
+  createSchema: promotionSchema.superRefine(assertGiftConfig),
+  updateSchema: promotionSchema.partial().superRefine(assertGiftConfig),
   writeRoles: ['admin'],
   searchFields: ['name'],
   deleteGuard: (promo) =>

@@ -41,7 +41,7 @@ router.post(
     const current = await Inventory.findOne({ branchId, skuId });
     const oldQty = current?.qtyOnHand ?? 0;
     const delta = newQty - oldQty;
-    if (delta === 0) throw ApiError.badRequest('New quantity is the same as current quantity');
+    if (delta === 0) throw ApiError.badRequest('จำนวนใหม่เท่ากับจำนวนปัจจุบัน');
 
     const result = await withTransaction(async (session) => {
       return moveStock({
@@ -162,7 +162,14 @@ router.get(
     const items = await InventoryTransaction.find(filter)
       .sort({ createdAt: -1 })
       .limit(500)
-      .populate('skuId', 'skuCode power productId')
+      .populate({
+        path: 'skuId',
+        select: 'skuCode power productId variantId',
+        populate: [
+          { path: 'productId', select: 'name' },
+          { path: 'variantId', select: 'colorName' },
+        ],
+      })
       .populate('performedBy', 'name');
     res.json({ items });
   }),
@@ -261,7 +268,7 @@ async function findScanForUser(req: import('express').Request) {
     .populate('rows.variantId', 'colorName images')
     .populate('rows.skuId', 'skuCode power')
     .populate('samples.variantId', 'colorName images');
-  if (!scan) throw ApiError.notFound('Scan not found');
+  if (!scan) throw ApiError.notFound('ไม่พบรายการสแกน');
   if (req.authUser!.role !== 'admin' && !req.authUser!.branchIds.includes(scan.branchId.toString())) throw ApiError.forbidden();
   return scan;
 }

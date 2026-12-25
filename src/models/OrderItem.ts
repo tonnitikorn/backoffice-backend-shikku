@@ -10,6 +10,7 @@ export interface IOrderItem {
   promotionId?: Types.ObjectId;
   discountApplied: number;
   lineTotal: number;
+  priceOverrideReason?: string; // set when the price was typed by hand while editing the order (0 = giveaway)
   refundedQty: number;
   createdAt: Date;
   updatedAt: Date;
@@ -25,6 +26,7 @@ const orderItemSchema = new Schema<IOrderItem>(
     promotionId: { type: Schema.Types.ObjectId, ref: 'Promotion' },
     discountApplied: { type: Number, default: 0 },
     lineTotal: { type: Number, required: true },
+    priceOverrideReason: { type: String },
     refundedQty: { type: Number, default: 0 },
   },
   { timestamps: true },

@@ -1,5 +1,5 @@
 import { Schema, model, Types } from 'mongoose';
-import { PROMOTION_TYPES, PromotionType, SALE_CHANNELS, SaleChannel } from '../config/constants';
+import { PROMOTION_BUY_SCOPES, PROMOTION_TYPES, PromotionBuyScope, PromotionType, SALE_CHANNELS, SaleChannel } from '../config/constants';
 
 export interface IPromotion {
   _id: Types.ObjectId;
@@ -10,13 +10,17 @@ export interface IPromotion {
   scopeSkuIds: Types.ObjectId[]; // empty = all SKUs
   scopeMemberLevelIds: Types.ObjectId[]; // empty = all members
   startAt: Date;
-  endAt: Date;
+  endAt: Date | null; // null = no end date
   stackable: boolean;
   config: {
     percentOff?: number;
     amountOff?: number; // satang
     buyQty?: number;
     getQty?: number;
+    // buy_x_get_gift only
+    buyScope?: PromotionBuyScope;
+    buyProductIds?: Types.ObjectId[]; // with buyScope 'products'
+    giftProductIds?: Types.ObjectId[]; // the cashier picks the gift from these
     spendThreshold?: number; // satang
     spendDiscountAmount?: number; // satang
   };
@@ -34,13 +38,16 @@ const promotionSchema = new Schema<IPromotion>(
     scopeSkuIds: [{ type: Schema.Types.ObjectId, ref: 'ProductSku' }],
     scopeMemberLevelIds: [{ type: Schema.Types.ObjectId, ref: 'MemberLevel' }],
     startAt: { type: Date, required: true },
-    endAt: { type: Date, required: true },
+    endAt: { type: Date, default: null },
     stackable: { type: Boolean, default: false },
     config: {
       percentOff: Number,
       amountOff: Number,
       buyQty: Number,
       getQty: Number,
+      buyScope: { type: String, enum: PROMOTION_BUY_SCOPES },
+      buyProductIds: { type: [{ type: Schema.Types.ObjectId, ref: 'Product' }], default: undefined },
+      giftProductIds: { type: [{ type: Schema.Types.ObjectId, ref: 'Product' }], default: undefined },
       spendThreshold: Number,
       spendDiscountAmount: Number,
     },

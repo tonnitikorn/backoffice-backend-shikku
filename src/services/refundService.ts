@@ -15,7 +15,7 @@ import { SETTING_KEYS } from '../models/Setting';
 import { recordAudit } from './auditService';
 import { notify } from './notificationService';
 import { ApiError } from '../utils/ApiError';
-import { ItemCondition, StockDestination, RefundType, PaymentMethod } from '../config/constants';
+import { ItemCondition, StockDestination, RefundType, PaymentMethod, PAYMENT_METHOD_LABEL } from '../config/constants';
 
 function suggestStockDestination(condition: ItemCondition): StockDestination {
   // spec B10 table: sealed -> back to stock; opened/defective -> written off;
@@ -44,12 +44,12 @@ export interface CreateRefundRequestInput {
 async function loadOriginal(originalType: 'Sale' | 'Order', originalId: string) {
   if (originalType === 'Sale') {
     const sale = await Sale.findById(originalId);
-    if (!sale) throw ApiError.notFound('Sale not found');
+    if (!sale) throw ApiError.notFound('ไม่พบบิล');
     const items = await SaleItem.find({ saleId: sale._id });
     return { branchId: sale.branchId, subtotal: sale.subtotal, netTotal: sale.netTotal, items };
   }
   const order = await Order.findById(originalId);
-  if (!order) throw ApiError.notFound('Order not found');
+  if (!order) throw ApiError.notFound('ไม่พบออเดอร์');
   const items = await OrderItem.find({ orderId: order._id });
   return { branchId: order.branchId, subtotal: order.subtotal, netTotal: order.netTotal, items };
 }
@@ -67,7 +67,7 @@ export async function createRefundRequest(input: CreateRefundRequestInput): Prom
   let shiftSessionId: Types.ObjectId | undefined;
   if (input.originalType === 'Sale') {
     const openShift = await getOpenShiftForBranch(original.branchId.toString());
-    if (!openShift) throw ApiError.conflict('No open shift on this branch — open a shift before recording a store refund');
+    if (!openShift) throw ApiError.conflict('สาขานี้ยังไม่ได้เปิดกะ กรุณาเปิดกะก่อนบันทึกการคืนสินค้า');
     shiftSessionId = openShift._id;
   }
 
@@ -88,10 +88,10 @@ export async function createRefundRequest(input: CreateRefundRequestInput): Prom
   const refundItems = [];
   for (const reqItem of input.items) {
     const originalItem = original.items.find((i) => i._id.toString() === reqItem.originalItemId);
-    if (!originalItem) throw ApiError.badRequest(`Original item not found: ${reqItem.originalItemId}`);
+    if (!originalItem) throw ApiError.badRequest('ไม่พบสินค้านี้ในบิลเดิม');
     const remaining = originalItem.qty - originalItem.refundedQty;
     if (reqItem.qty > remaining) {
-      throw ApiError.badRequest(`Cannot refund ${reqItem.qty} — only ${remaining} remain un-refunded for this line`);
+      throw ApiError.badRequest(`คืน ${reqItem.qty} ชิ้นไม่ได้ รายการนี้เหลือให้คืนได้ ${remaining} ชิ้น`);
     }
 
     const unitRefundAmount = Math.round(originalItem.unitPriceAtSale); // already net of line-level discount
@@ -132,16 +132,16 @@ export async function approveRefund(
   refundChannelLines: IRefundChannelLine[],
 ): Promise<IRefund> {
   const refund = await Refund.findById(refundId);
-  if (!refund) throw ApiError.notFound('Refund not found');
-  if (refund.status !== 'pending') throw ApiError.conflict('Refund is not pending');
+  if (!refund) throw ApiError.notFound('ไม่พบรายการคืนสินค้า');
+  if (refund.status !== 'pending') throw ApiError.conflict('รายการคืนสินค้านี้ไม่ได้อยู่ในสถานะรออนุมัติ');
 
   const channelSum = refundChannelLines.reduce((sum, l) => sum + l.amount, 0);
   if (channelSum !== refund.totalRefundAmount) {
-    throw ApiError.badRequest(`Refund channel lines (${channelSum}) must sum to the refund total (${refund.totalRefundAmount})`);
+    throw ApiError.badRequest(`ยอดเงินที่คืน (${channelSum / 100} บาท) ต้องเท่ากับยอดคืนทั้งหมด (${refund.totalRefundAmount / 100} บาท)`);
   }
 
   if (refund.originalType === 'Order' && refundChannelLines.some((l) => l.method === 'cash')) {
-    throw ApiError.badRequest('Online order refunds must be paid back via transfer, never cash');
+    throw ApiError.badRequest('ออเดอร์ออนไลน์คืนเป็นเงินสดไม่ได้ ต้องคืนด้วยการโอน');
   }
 
   // Split-bill cap: each channel line cannot exceed what was originally paid via that method.
@@ -155,7 +155,7 @@ export async function approveRefund(
   for (const line of refundChannelLines) {
     const cap = (paidByMethod.get(line.method) ?? 0) - (alreadyRefundedByMethod.get(line.method) ?? 0);
     if (line.amount > cap) {
-      throw ApiError.badRequest(`Refund via ${line.method} (${line.amount}) exceeds the remaining amount paid by that method (${cap})`);
+      throw ApiError.badRequest(`คืนเป็น${PAYMENT_METHOD_LABEL[line.method]} ${line.amount / 100} บาทไม่ได้ เพราะบิลนี้จ่ายด้วยวิธีนี้เหลือให้คืนได้ ${cap / 100} บาท`);
     }
   }
 
@@ -240,8 +240,8 @@ async function getAlreadyRefundedByMethod(originalType: 'Sale' | 'Order', origin
 
 export async function rejectRefund(refundId: string, rejectedBy: string, reason: string): Promise<IRefund> {
   const refund = await Refund.findById(refundId);
-  if (!refund) throw ApiError.notFound('Refund not found');
-  if (refund.status !== 'pending') throw ApiError.conflict('Refund is not pending');
+  if (!refund) throw ApiError.notFound('ไม่พบรายการคืนสินค้า');
+  if (refund.status !== 'pending') throw ApiError.conflict('รายการคืนสินค้านี้ไม่ได้อยู่ในสถานะรออนุมัติ');
 
   refund.status = 'rejected';
   refund.approvedBy = new Types.ObjectId(rejectedBy);
@@ -257,14 +257,14 @@ export async function rejectRefund(refundId: string, rejectedBy: string, reason:
 
 export async function getRefund(refundId: string) {
   const refund = await Refund.findById(refundId).populate('branchId requestedBy approvedBy');
-  if (!refund) throw ApiError.notFound('Refund not found');
+  if (!refund) throw ApiError.notFound('ไม่พบรายการคืนสินค้า');
   const items = await RefundItem.find({ refundId: refund._id }).populate('skuId');
   return { refund, items };
 }
 
-export async function listRefunds(params: { branchId?: string; status?: string }) {
+export async function listRefunds(params: { branchId?: string | string[]; status?: string }) {
   const filter: Record<string, unknown> = {};
-  if (params.branchId) filter.branchId = params.branchId;
+  if (params.branchId) filter.branchId = Array.isArray(params.branchId) ? { $in: params.branchId } : params.branchId;
   if (params.status) filter.status = params.status;
   return Refund.find(filter).sort({ createdAt: -1 }).limit(300).populate('requestedBy approvedBy');
 }

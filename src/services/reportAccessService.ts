@@ -31,7 +31,7 @@ export async function applyReportHistoryLimit(
   if (range.from) {
     const requestedFrom = new Date(range.from);
     if (requestedFrom < cutoff) {
-      throw ApiError.forbidden(`You may only view data from the last ${days} day(s)`);
+      throw ApiError.forbidden(`ดูข้อมูลย้อนหลังได้ไม่เกิน ${days} วัน`);
     }
     return { from: requestedFrom, to };
   }

@@ -93,7 +93,7 @@ export async function publishSchedule(branchId: string, month: { year: number; m
   const end = new Date(month.year, month.month, 0, 23, 59, 59, 999);
 
   const entries = await ShiftSchedule.find({ branchId, date: { $gte: start, $lte: end } }).populate('shiftDefinitionId userId');
-  if (entries.length === 0) throw ApiError.badRequest('No schedule entries to publish for this range');
+  if (entries.length === 0) throw ApiError.badRequest('ไม่มีตารางกะให้เผยแพร่ในช่วงนี้');
 
   await ShiftSchedule.updateMany(
     { branchId, date: { $gte: start, $lte: end } },

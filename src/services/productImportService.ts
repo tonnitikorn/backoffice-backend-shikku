@@ -11,6 +11,7 @@ import { getSetting } from './settingsService';
 import { recordAudit } from './auditService';
 import { buildSkuCode, deriveColorCode, expandRanges } from './skuGenerationService';
 import { ApiError } from '../utils/ApiError';
+import { addNewLensesToPowerGroups } from './stockCountService';
 
 /** Max SKUs one import may create — large enough for a whole catalogue, small enough for one transaction. */
 export const IMPORT_SKU_LIMIT = 5000;
@@ -407,6 +408,7 @@ export async function importProducts(rows: ImportRowInput[], createdBy: string) 
     }
 
     let createdProducts = 0;
+    const createdIds: Types.ObjectId[] = [];
     for (const p of plan.products) {
       if (p.skus.length === 0 && p.existingId) continue;
 
@@ -434,6 +436,7 @@ export async function importProducts(rows: ImportRowInput[], createdBy: string) 
           { session },
         );
         productId = created._id;
+        createdIds.push(created._id);
         createdProducts += 1;
       }
 
@@ -472,6 +475,7 @@ export async function importProducts(rows: ImportRowInput[], createdBy: string) 
       session,
     );
 
+    await addNewLensesToPowerGroups(createdIds, session);
     return { createdProducts, skuCount: plan.newSkuCount, skippedCount: plan.skippedCount };
   });
 }

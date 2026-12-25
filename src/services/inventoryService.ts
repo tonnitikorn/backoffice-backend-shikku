@@ -46,7 +46,7 @@ const DECREASE_TYPES: InventoryTxnType[] = [
  */
 export async function moveStock(input: StockMoveInput): Promise<{ balanceAfter: number; oversoldQty: number }> {
   const { branchId, skuId, type, qty, session } = input;
-  if (qty <= 0) throw ApiError.badRequest('Stock movement quantity must be positive');
+  if (qty <= 0) throw ApiError.badRequest('จำนวนสต๊อกที่เคลื่อนไหวต้องมากกว่า 0');
 
   const isDecrease = DECREASE_TYPES.includes(type);
   const signedQty = isDecrease ? -qty : qty;
@@ -80,7 +80,7 @@ export async function moveStock(input: StockMoveInput): Promise<{ balanceAfter: 
       const current = await Inventory.findOne({ branchId, skuId }).session(session);
       const available = current ? current.qtyOnHand - (input.saleChannel === 'online' ? 0 : current.onlineReservedQty) : 0;
       if (!(type === 'sale_out' && input.allowOversell)) {
-        throw ApiError.conflict('Insufficient stock', {
+        throw ApiError.conflict('สต๊อกในระบบไม่พอ', {
           skuId: skuId.toString(),
           branchId: branchId.toString(),
           available,
@@ -135,7 +135,7 @@ export async function reverseStockMove(
   session: ClientSession,
 ): Promise<{ balanceAfter: number }> {
   const original = await InventoryTransaction.findById(originalTxnId).session(session);
-  if (!original) throw ApiError.notFound('Original inventory transaction not found');
+  if (!original) throw ApiError.notFound('ไม่พบรายการสต๊อกเดิม');
 
   const reversedIsDecrease = original.qtyChange > 0; // reversing an increase decreases, and vice versa
   const qty = Math.abs(original.qtyChange);
@@ -154,7 +154,7 @@ export async function reverseStockMove(
       );
 
   if (!updated) {
-    throw ApiError.conflict('Cannot reverse: insufficient stock to reverse this increase');
+    throw ApiError.conflict('ย้อนรายการไม่ได้ เพราะสต๊อกเหลือไม่พอ');
   }
 
   await InventoryTransaction.create(

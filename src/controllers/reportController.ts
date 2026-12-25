@@ -48,6 +48,15 @@ router.get(
 );
 
 router.get(
+  '/sales-by-type',
+  asyncHandler(async (req, res) => {
+    const { branchId } = req.query as Record<string, string>;
+    const range = await getRange(req);
+    res.json(await reportService.getSalesByTypeReport({ branchId, ...range }));
+  }),
+);
+
+router.get(
   '/product-performance',
   asyncHandler(async (req, res) => {
     const { branchId } = req.query as Record<string, string>;
@@ -60,7 +69,7 @@ router.get(
   '/profit',
   asyncHandler(async (req, res) => {
     const user = await User.findById(req.authUser!.id);
-    if (!(await resolvePermission(user!, 'viewCost'))) throw ApiError.forbidden('You are not allowed to view profit data');
+    if (!(await resolvePermission(user!, 'viewCost'))) throw ApiError.forbidden('คุณไม่มีสิทธิ์ดูข้อมูลกำไร');
     const { branchId } = req.query as Record<string, string>;
     const range = await getRange(req);
     res.json(await reportService.getProfitReport({ branchId, ...range }));

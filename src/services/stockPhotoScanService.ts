@@ -132,7 +132,7 @@ export function parsePastedResult(text: string): ScanOutput {
 /** Completes an 'awaiting' scan with the result pasted back from the Claude app. */
 export async function applyPastedResult(scanId: string, text: string) {
   const scan = await StockPhotoScan.findById(scanId);
-  if (!scan) throw ApiError.notFound('Scan not found');
+  if (!scan) throw ApiError.notFound('ไม่พบรายการสแกน');
   if (scan.status !== 'awaiting' && scan.status !== 'failed') throw ApiError.badRequest('รูปนี้อ่านผลไปแล้ว');
   const output = parsePastedResult(text);
   const { rows, samples } = await matchToCatalog(output);

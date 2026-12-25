@@ -31,7 +31,7 @@ describe('POS oversell when the system count is short', () => {
 
   test('without confirmation a short sale is still rejected', async () => {
     const { sell } = await setup(0);
-    await expect(sell('os-strict', 1)).rejects.toThrow(/Insufficient stock/);
+    await expect(sell('os-strict', 1)).rejects.toThrow(/สต๊อกในระบบไม่พอ/);
   });
 
   test('confirmed oversell goes negative and is flagged on the line and in the shift summary', async () => {

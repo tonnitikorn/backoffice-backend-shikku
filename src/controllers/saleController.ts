@@ -4,7 +4,7 @@ import { nanoid } from 'nanoid';
 import { ProductSku } from '../models/ProductSku';
 import { asyncHandler } from '../utils/asyncHandler';
 import { validateBody } from '../utils/validate';
-import { requireAuth, requireActiveUser, requireBranchScope } from '../middleware/auth';
+import { requireAuth, requireActiveUser, requireBranchScope, assertBranchAccess, visibleBranches } from '../middleware/auth';
 import { ApiError } from '../utils/ApiError';
 import * as saleService from '../services/saleService';
 import { evaluateCart, applyPriceOverrides, listPromotionOptions } from '../services/promotionService';
@@ -40,7 +40,7 @@ router.post(
     const items = req.body.items as z.infer<typeof itemSchema>[];
     const lines = items.map((i) => {
       const sku = skuMap.get(i.skuId);
-      if (!sku) throw ApiError.badRequest(`SKU not found: ${i.skuId}`);
+      if (!sku) throw ApiError.badRequest(`ไม่พบสินค้าในระบบ (${i.skuId})`);
       return { sku, qty: i.qty };
     });
     const overrides = new Map(items.filter((i) => i.unitPriceOverride !== undefined).map((i) => [i.skuId, i.unitPriceOverride!]));
@@ -94,9 +94,9 @@ router.post(
 router.get(
   '/',
   asyncHandler(async (req, res) => {
-    const { branchId, shiftSessionId, from, to } = req.query as Record<string, string>;
+    const { shiftSessionId, from, to } = req.query as Record<string, string>;
     const items = await saleService.listSales({
-      branchId,
+      branchId: visibleBranches(req),
       shiftSessionId,
       from: from ? new Date(from) : undefined,
       to: to ? new Date(to) : undefined,
@@ -108,7 +108,36 @@ router.get(
 router.get(
   '/:id',
   asyncHandler(async (req, res) => {
-    res.json(await saleService.getSale(req.params.id));
+    const result = await saleService.getSale(req.params.id);
+    // branchId is populated here.
+    assertBranchAccess(req, result.sale.branchId._id);
+    res.json(result);
+  }),
+);
+
+const voidSchema = z.object({ reason: z.string().trim().min(1).max(300) });
+router.post(
+  '/:id/void',
+  validateBody(voidSchema),
+  asyncHandler(async (req, res) => {
+    const sale = await saleService.voidSale({ saleId: req.params.id, actor: req.authUser!, reason: req.body.reason });
+    res.json({ item: sale });
+  }),
+);
+
+const editSchema = z.object({
+  reason: z.string().trim().min(1).max(300),
+  channel: z.enum(SALE_CHANNELS),
+  items: z.array(itemSchema).min(1),
+  payments: z.array(paymentSchema).default([]),
+  promotionIds: z.array(z.string()).optional(),
+});
+router.post(
+  '/:id/edit',
+  validateBody(editSchema),
+  asyncHandler(async (req, res) => {
+    const sale = await saleService.editSale({ saleId: req.params.id, actor: req.authUser!, ...req.body });
+    res.json({ item: sale });
   }),
 );
 

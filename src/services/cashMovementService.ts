@@ -22,8 +22,8 @@ export async function createCashMovement(input: {
   createExpenseCategory?: string;
 }) {
   const shift = await ShiftSession.findById(input.shiftSessionId);
-  if (!shift) throw ApiError.notFound('Shift session not found');
-  if (shift.status !== 'open') throw ApiError.conflict('Cash movements can only be recorded on an open shift');
+  if (!shift) throw ApiError.notFound('ไม่พบกะ');
+  if (shift.status !== 'open') throw ApiError.conflict('บันทึกเงินเข้า/ออกได้เฉพาะกะที่เปิดอยู่');
 
   let linkedExpenseId: Types.ObjectId | undefined;
   if (input.type === 'cash_out' && input.createExpenseCategory) {
@@ -59,10 +59,10 @@ export async function createCashMovement(input: {
 /** Only a Branch Manager/Admin can correct a cash movement, via reversal — never edit/delete (spec B9). */
 export async function reverseCashMovement(originalId: string, performedBy: string, reason: string) {
   const original = await CashMovement.findById(originalId);
-  if (!original) throw ApiError.notFound('Cash movement not found');
+  if (!original) throw ApiError.notFound('ไม่พบรายการเงินเข้า/ออก');
 
   const shift = await ShiftSession.findById(original.shiftSessionId);
-  if (!shift || shift.status !== 'open') throw ApiError.conflict('Can only reverse a movement on a still-open shift');
+  if (!shift || shift.status !== 'open') throw ApiError.conflict('ย้อนรายการได้เฉพาะกะที่ยังเปิดอยู่');
 
   const reversal = await CashMovement.create({
     shiftSessionId: original.shiftSessionId,

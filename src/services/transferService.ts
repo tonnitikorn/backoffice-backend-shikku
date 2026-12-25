@@ -31,8 +31,8 @@ export async function createTransfer(input: {
   items: TransferItemInput[];
   sentBy: string;
 }): Promise<IStockTransfer> {
-  if (input.fromBranchId === input.toBranchId) throw ApiError.badRequest('Source and destination branch must differ');
-  if (input.items.length === 0) throw ApiError.badRequest('Transfer must have at least one item');
+  if (input.fromBranchId === input.toBranchId) throw ApiError.badRequest('สาขาต้นทางและปลายทางต้องไม่ใช่สาขาเดียวกัน');
+  if (input.items.length === 0) throw ApiError.badRequest('ใบโอนต้องมีสินค้าอย่างน้อย 1 รายการ');
 
   const skus = await ProductSku.find({ _id: { $in: input.items.map((i) => i.skuId) } });
   const skuMap = new Map(skus.map((s) => [s._id.toString(), s]));
@@ -102,8 +102,8 @@ export async function createTransfer(input: {
 
 export async function markInTransit(transferId: string, carrierInfo: string | undefined, userId: string) {
   const transfer = await StockTransfer.findById(transferId);
-  if (!transfer) throw ApiError.notFound('Transfer not found');
-  if (transfer.status !== 'sent') throw ApiError.conflict('Only a sent transfer can be marked in transit');
+  if (!transfer) throw ApiError.notFound('ไม่พบใบโอน');
+  if (transfer.status !== 'sent') throw ApiError.conflict('เปลี่ยนเป็นกำลังขนส่งได้เฉพาะใบโอนที่ส่งแล้ว');
 
   transfer.status = 'in_transit';
   transfer.carrierInfo = carrierInfo;
@@ -122,8 +122,8 @@ export interface ReceiveItemInput {
 
 export async function receiveTransfer(transferId: string, input: { items: ReceiveItemInput[]; userId: string }) {
   const transfer = await StockTransfer.findById(transferId);
-  if (!transfer) throw ApiError.notFound('Transfer not found');
-  if (!['sent', 'in_transit'].includes(transfer.status)) throw ApiError.conflict('Transfer cannot be received in its current status');
+  if (!transfer) throw ApiError.notFound('ไม่พบใบโอน');
+  if (!['sent', 'in_transit'].includes(transfer.status)) throw ApiError.conflict('ใบโอนนี้ยังรับของไม่ได้ในสถานะปัจจุบัน');
 
   const items = await StockTransferItem.find({ transferId: transfer._id });
   const itemMap = new Map(items.map((i) => [i._id.toString(), i]));
@@ -131,10 +131,10 @@ export async function receiveTransfer(transferId: string, input: { items: Receiv
   return withTransactionRetry(async (session) => {
     for (const receipt of input.items) {
       const item = itemMap.get(receipt.itemId);
-      if (!item) throw ApiError.badRequest(`Transfer item not found: ${receipt.itemId}`);
-      if (receipt.qtyReceived > item.qtySent) throw ApiError.badRequest('Cannot receive more than was sent');
+      if (!item) throw ApiError.badRequest('ไม่พบรายการในใบโอน');
+      if (receipt.qtyReceived > item.qtySent) throw ApiError.badRequest('รับเกินจำนวนที่ส่งมาไม่ได้');
       if (receipt.qtyReceived < item.qtySent && !receipt.discrepancyReason) {
-        throw ApiError.badRequest(`A reason is required for the shortfall on SKU ${item.skuId}`);
+        throw ApiError.badRequest('กรุณาระบุเหตุผลของสินค้าที่รับได้ไม่ครบ');
       }
 
       if (receipt.qtyReceived > 0) {
@@ -181,7 +181,7 @@ export async function receiveTransfer(transferId: string, input: { items: Receiv
 
 export async function resolveDiscrepancy(itemId: string, resolution: 'damaged' | 'lost' | 'admin_confirmed', userId: string) {
   const item = await StockTransferItem.findById(itemId);
-  if (!item) throw ApiError.notFound('Transfer item not found');
+  if (!item) throw ApiError.notFound('ไม่พบรายการในใบโอน');
   item.discrepancyResolution = resolution;
   await item.save();
   await recordAudit({ userId, action: 'stock_transfer.discrepancy_resolve', entityType: 'StockTransferItem', entityId: item._id.toString(), after: { resolution } });
@@ -190,9 +190,9 @@ export async function resolveDiscrepancy(itemId: string, resolution: 'damaged' |
 
 export async function cancelTransfer(transferId: string, userId: string, reason: string) {
   const transfer = await StockTransfer.findById(transferId);
-  if (!transfer) throw ApiError.notFound('Transfer not found');
+  if (!transfer) throw ApiError.notFound('ไม่พบใบโอน');
   if (!['sent', 'in_transit'].includes(transfer.status)) {
-    throw ApiError.conflict('Only a sent or in-transit transfer can be cancelled');
+    throw ApiError.conflict('ยกเลิกได้เฉพาะใบโอนที่ส่งแล้วหรือกำลังขนส่ง');
   }
 
   return withTransactionRetry(async (session) => {

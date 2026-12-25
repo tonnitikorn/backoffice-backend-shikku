@@ -48,7 +48,7 @@ describe('Shift close cash math (spec B9)', () => {
         carryForwardFloat: 100000,
         cashHandedIn: 14000,
       }),
-    ).rejects.toThrow(/reason is required/);
+    ).rejects.toThrow(/ระบุเหตุผล/);
 
     const closed = await shiftService.closeShift({
       shiftSessionId: shift._id.toString(),

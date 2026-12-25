@@ -26,7 +26,7 @@ export async function createPurchase(input: {
   items: PurchaseItemInput[];
   createdBy: string;
 }) {
-  if (input.items.length === 0) throw ApiError.badRequest('Purchase must have at least one item');
+  if (input.items.length === 0) throw ApiError.badRequest('ใบรับสินค้าต้องมีอย่างน้อย 1 รายการ');
 
   const subtotal = input.items.reduce((sum, i) => sum + i.unitCost * i.qty, 0);
   const discountTotal = input.discountTotal ?? 0;
@@ -71,11 +71,11 @@ export async function createPurchase(input: {
  */
 export async function confirmPurchase(purchaseId: string, confirmedBy: string) {
   const purchase = await Purchase.findById(purchaseId);
-  if (!purchase) throw ApiError.notFound('Purchase not found');
-  if (purchase.status === 'confirmed') throw ApiError.conflict('Purchase already confirmed');
+  if (!purchase) throw ApiError.notFound('ไม่พบใบรับสินค้า');
+  if (purchase.status === 'confirmed') throw ApiError.conflict('ใบรับสินค้านี้ยืนยันแล้ว');
 
   const items = await PurchaseItem.find({ purchaseId: purchase._id });
-  if (items.length === 0) throw ApiError.badRequest('Purchase has no items');
+  if (items.length === 0) throw ApiError.badRequest('ใบรับสินค้านี้ไม่มีรายการ');
 
   const subtotal = purchase.subtotal || 1; // guard against div by zero
 
@@ -131,7 +131,7 @@ export async function confirmPurchase(purchaseId: string, confirmedBy: string) {
 
 export async function getPurchase(purchaseId: string): Promise<{ purchase: IPurchase; items: unknown[] }> {
   const purchase = await Purchase.findById(purchaseId).populate('supplierId branchId createdBy confirmedBy');
-  if (!purchase) throw ApiError.notFound('Purchase not found');
+  if (!purchase) throw ApiError.notFound('ไม่พบใบรับสินค้า');
   const items = await PurchaseItem.find({ purchaseId }).populate('skuId');
   return { purchase, items };
 }
@@ -155,9 +155,9 @@ export async function updateDraftPurchase(
   updatedBy: string,
 ) {
   const purchase = await Purchase.findById(purchaseId);
-  if (!purchase) throw ApiError.notFound('Purchase not found');
+  if (!purchase) throw ApiError.notFound('ไม่พบใบรับสินค้า');
   if (purchase.status !== 'draft') throw ApiError.conflict('แก้ไขได้เฉพาะใบรับสินค้าที่ยังเป็นร่าง');
-  if (input.items && input.items.length === 0) throw ApiError.badRequest('Purchase must have at least one item');
+  if (input.items && input.items.length === 0) throw ApiError.badRequest('ใบรับสินค้าต้องมีอย่างน้อย 1 รายการ');
 
   const before = purchase.toObject();
 
@@ -206,7 +206,7 @@ export async function updateDraftPurchase(
 
 export async function deleteDraftPurchase(purchaseId: string, deletedBy: string) {
   const purchase = await Purchase.findById(purchaseId);
-  if (!purchase) throw ApiError.notFound('Purchase not found');
+  if (!purchase) throw ApiError.notFound('ไม่พบใบรับสินค้า');
   if (purchase.status !== 'draft') throw ApiError.conflict('ลบได้เฉพาะใบรับสินค้าที่ยังเป็นร่าง');
 
   await withTransaction(async (session) => {

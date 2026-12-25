@@ -23,10 +23,20 @@ import settingsController from '../controllers/settingsController';
 import notificationController from '../controllers/notificationController';
 import auditLogController from '../controllers/auditLogController';
 import stockCountGroupController from '../controllers/stockCountGroupController';
+import accountingController from '../controllers/accountingController';
+import { accountantScope } from '../middleware/accountantScope';
+import { branchScope, staffScope } from '../middleware/staffScope';
 
 const router = Router();
 
+// Must stay first: closes every route below except /auth and /accounting to the accountant role.
+router.use(accountantScope);
+// Same idea for shop staff (POS, shifts, refunds, customers only), then branch isolation for every non-admin.
+router.use(staffScope);
+router.use(branchScope);
+
 router.use('/auth', authController);
+router.use('/accounting', accountingController);
 router.use('/branches', branchController);
 router.use('/users', userController);
 router.use('/categories', categoryController);
