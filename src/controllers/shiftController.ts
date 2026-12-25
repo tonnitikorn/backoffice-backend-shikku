@@ -315,16 +315,17 @@ router.get(
   '/sessions/:id/stock-count',
   asyncHandler(async (req, res) => {
     await assertCanAccessShift(req, req.params.id);
-    const [groups, counts, handover, reference, shift] = await Promise.all([
+    const [allGroups, counts, handover, reference, shift] = await Promise.all([
       stockCountService.getActiveGroups(),
       ShiftStockCount.find({ shiftSessionId: req.params.id }),
       stockCountService.getHandover(req.params.id),
       stockCountService.getCountReference(req.params.id),
       // Header of the paper sheet: who, which shift, when, opening float.
-      ShiftSession.findById(req.params.id, { openedAt: 1, openingFloat: 1, status: 1, userId: 1, shiftDefinitionId: 1 })
+      ShiftSession.findById(req.params.id, { branchId: 1, openedAt: 1, openingFloat: 1, status: 1, userId: 1, shiftDefinitionId: 1 })
         .populate('userId', 'name')
         .populate('shiftDefinitionId', 'name startTime endTime'),
     ]);
+    const groups = shift ? stockCountService.groupsAtBranch(allGroups, shift.branchId) : [];
     const canSeeSystem = req.authUser!.role !== 'staff';
     const shape = (phase: 'open' | 'close') => {
       const c = counts.find((x) => x.phase === phase);

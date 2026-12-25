@@ -224,7 +224,7 @@ export async function closeShift(input: {
   if (shift.status !== 'open') throw ApiError.conflict('กะนี้ไม่ได้เปิดอยู่');
 
   // Once the shop uses a stock sheet, a shift cannot close without its "after" count.
-  if ((await StockCountGroup.exists({ active: true })) && !(await ShiftStockCount.exists({ shiftSessionId: shift._id, phase: 'close' }))) {
+  if ((await StockCountGroup.exists({ active: true, $or: [{ branchIds: { $exists: false } }, { branchIds: { $size: 0 } }, { branchIds: shift.branchId }] })) && !(await ShiftStockCount.exists({ shiftSessionId: shift._id, phase: 'close' }))) {
     throw ApiError.badRequest('กรุณาบันทึก Stock หลังขายก่อนปิดกะ');
   }
 

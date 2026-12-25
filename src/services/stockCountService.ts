@@ -24,6 +24,11 @@ export async function getActiveGroups() {
   return StockCountGroup.find({ active: true }).sort({ sortOrder: 1, name: 1 });
 }
 
+/** The groups a branch counts: the shared ones plus those set up for that branch only. */
+export function groupsAtBranch<T extends Pick<IStockCountGroup, 'branchIds'>>(groups: T[], branchId: string | Types.ObjectId): T[] {
+  return groups.filter((g) => !g.branchIds?.length || g.branchIds.some((id) => id.toString() === branchId.toString()));
+}
+
 /** Maps a SKU to the first active group (by sortOrder) whose products and power filter match it. */
 export function buildGroupResolver(groups: IStockCountGroup[]) {
   const byProduct = new Map<string, IStockCountGroup[]>();
@@ -72,7 +77,7 @@ export async function recordShiftStockCount(input: {
   if (!shift) throw ApiError.notFound('ไม่พบกะ');
   if (shift.status !== 'open') throw ApiError.conflict('นับสต๊อกได้เฉพาะตอนที่กะเปิดอยู่');
 
-  const groups = await getActiveGroups();
+  const groups = groupsAtBranch(await getActiveGroups(), shift.branchId);
   if (groups.length === 0) throw ApiError.badRequest('ยังไม่ได้ตั้งค่ากลุ่มนับสต๊อก');
   const counted = new Map(input.lines.map((l) => [l.groupId, l.countedQty]));
   const missing = groups.filter((g) => !counted.has(g._id.toString()));
@@ -86,10 +91,15 @@ export async function recordShiftStockCount(input: {
     systemQty: systemQty.get(g._id.toString()) ?? 0,
   }));
 
-  // Recounting before the shift closes replaces the earlier count.
+  // Recounting before the shift closes replaces the earlier count. If it only adds groups that were
+  // missing (set up mid-shift), the numbers already saved still belong to the earlier moment.
+  const earlier = await ShiftStockCount.findOne({ shiftSessionId: shift._id, phase: input.phase });
+  const onlyAddsGroups =
+    earlier && lines.length > earlier.lines.length && earlier.lines.every((l) => counted.get(l.groupId.toString()) === l.countedQty);
+  const countedAt = onlyAddsGroups ? earlier.countedAt : new Date();
   const doc = await ShiftStockCount.findOneAndUpdate(
     { shiftSessionId: shift._id, phase: input.phase },
-    { $set: { branchId: shift.branchId, lines, note: input.note, countedBy: input.userId, countedAt: new Date() } },
+    { $set: { branchId: shift.branchId, lines, note: input.note, countedBy: input.userId, countedAt } },
     { upsert: true, new: true },
   );
 
@@ -251,13 +261,14 @@ const net = (m: GroupMovement | undefined) => (m ? m.stockIn - m.saleOut - m.oth
  * Expected values are computed up to the moment of counting (or now, if not counted yet).
  */
 export async function getCountReference(shiftSessionId: string | Types.ObjectId) {
-  const [shift, groups, counts, bills] = await Promise.all([
+  const [shift, allGroups, counts, bills] = await Promise.all([
     ShiftSession.findById(shiftSessionId, { branchId: 1, openedAt: 1 }),
     getActiveGroups(),
     ShiftStockCount.find({ shiftSessionId }),
     loadShiftBills(shiftSessionId),
   ]);
   if (!shift) throw ApiError.notFound('ไม่พบกะ');
+  const groups = groupsAtBranch(allGroups, shift.branchId);
   const resolve = buildGroupResolver(groups);
   const open = counts.find((c) => c.phase === 'open');
   const close = counts.find((c) => c.phase === 'close');
@@ -318,12 +329,13 @@ export async function getCountReference(shiftSessionId: string | Types.ObjectId)
  * stock went missing or was miscounted across the handover.
  */
 export async function getHandover(shiftSessionId: string | Types.ObjectId) {
-  const [shift, open, groups] = await Promise.all([
+  const [shift, open, allGroups] = await Promise.all([
     ShiftSession.findById(shiftSessionId, { branchId: 1, openedAt: 1 }),
     ShiftStockCount.findOne({ shiftSessionId, phase: 'open' }),
     getActiveGroups(),
   ]);
   if (!shift) throw ApiError.notFound('ไม่พบกะ');
+  const groups = groupsAtBranch(allGroups, shift.branchId);
   if (!open) return null;
 
   const prev = await findPreviousClose(shift);
@@ -364,7 +376,7 @@ export async function getHandover(shiftSessionId: string | Types.ObjectId) {
  */
 export async function getShiftSummary(shiftSessionId: string) {
   // Everything that doesn't depend on another result is asked for at once: each trip to the database costs ~0.1s.
-  const [shift, groups, bills, refunds, counts, cash, handover] = await Promise.all([
+  const [shift, allGroups, bills, refunds, counts, cash, handover] = await Promise.all([
     ShiftSession.findById(shiftSessionId)
       .populate<{ userId: { _id: Types.ObjectId; name: string } }>('userId', 'name')
       .populate<{ branchId: { _id: Types.ObjectId; name: string } }>('branchId', 'name')
@@ -377,6 +389,7 @@ export async function getShiftSummary(shiftSessionId: string) {
     getHandover(shiftSessionId),
   ]);
   if (!shift) throw ApiError.notFound('ไม่พบกะ');
+  const groups = groupsAtBranch(allGroups, shift.branchId._id);
 
   const resolve = buildGroupResolver(groups);
   const groupOrder = new Map(groups.map((g, i) => [g._id.toString(), i]));

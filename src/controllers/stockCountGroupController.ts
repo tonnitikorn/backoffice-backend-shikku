@@ -35,7 +35,7 @@ router.get(
   requireRole('admin', 'branch_manager'),
   requireBranchScope(),
   asyncHandler(async (req, res) => {
-    const groups = await stockCountService.getActiveGroups();
+    const groups = stockCountService.groupsAtBranch(await stockCountService.getActiveGroups(), req.query.branchId as string);
     const qty = await stockCountService.getSystemQtyByGroup(req.query.branchId as string, groups);
     res.json({ items: groups.map((g) => ({ groupId: g._id, name: g.name, qty: qty.get(g._id.toString()) ?? 0 })) });
   }),
@@ -47,6 +47,7 @@ const createSchema = z.object({
   productIds: z.array(z.string().regex(/^[0-9a-f]{24}$/i)).default([]),
   powerFilter: z.enum(POWER_FILTERS).default('any'),
   unitLabel: z.string().min(1).default('ชิ้น'),
+  branchIds: z.array(z.string().regex(/^[0-9a-f]{24}$/i)).optional(),
   active: z.boolean().optional(),
 });
 
