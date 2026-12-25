@@ -53,10 +53,11 @@ export async function assertShiftIsOpenForSale(shiftSessionId: string): Promise<
   const shift = await ShiftSession.findById(shiftSessionId);
   if (!shift) throw ApiError.notFound('ไม่พบกะ');
   if (shift.status !== 'open') throw ApiError.conflict('กะนี้ปิดแล้ว ขายต่อไม่ได้ กรุณาเปิดกะใหม่');
+  if (shift.branchChange) throw ApiError.conflict('กะนี้รออนุมัติเปลี่ยนสาขาอยู่ ยังขายไม่ได้');
   return shift;
 }
 
-async function findTodaysSchedule(branchId: string, userId: string) {
+export async function findTodaysSchedule(branchId: string, userId: string) {
   const today = new Date();
   return ShiftSchedule.findOne({
     branchId,
@@ -66,7 +67,7 @@ async function findTodaysSchedule(branchId: string, userId: string) {
   });
 }
 
-async function expectedOpeningFloat(branchId: string): Promise<number> {
+export async function expectedOpeningFloat(branchId: string): Promise<number> {
   const lastClosed = await ShiftSession.findOne({ branchId, status: 'approved' }).sort({ closedAt: -1 });
   const standardFloats = await getSetting<Record<string, number>>(SETTING_KEYS.openingFloatStandardByBranch);
   return lastClosed?.carryForwardFloat ?? standardFloats?.[branchId] ?? 0;

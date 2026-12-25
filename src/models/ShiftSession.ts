@@ -14,6 +14,9 @@ export interface IShiftSession {
   openedOutsideSchedule: boolean;
   openApprovedBy?: Types.ObjectId; // only on shifts opened while off-schedule opens still needed approval
 
+  /** Opened at the wrong branch: waiting for a manager/owner to approve the move. Nothing is sold meanwhile. */
+  branchChange?: { toBranchId: Types.ObjectId; reason?: string; requestedBy: Types.ObjectId; requestedAt: Date };
+
   closedAt?: Date;
   status: ShiftSessionStatus;
 
@@ -52,6 +55,19 @@ const shiftSessionSchema = new Schema<IShiftSession>(
     openingFloatVarianceReason: { type: String },
     openedOutsideSchedule: { type: Boolean, default: false },
     openApprovedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+
+    branchChange: {
+      type: new Schema(
+        {
+          toBranchId: { type: Schema.Types.ObjectId, ref: 'Branch', required: true },
+          reason: { type: String },
+          requestedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+          requestedAt: { type: Date, required: true },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
 
     closedAt: { type: Date },
     status: { type: String, enum: SHIFT_SESSION_STATUSES, default: 'open' },

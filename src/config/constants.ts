@@ -103,6 +103,7 @@ export const NOTIFICATION_TYPES = [
   'transfer_overdue',
   'shift_pending_review',
   'shift_cash_variance',
+  'shift_branch_change_requested',
   'shift_schedule_published',
   'shift_schedule_changed',
   'shift_conflict',

@@ -5,9 +5,10 @@ import { ShiftSession } from '../models/ShiftSession';
 import { ShiftStockCount } from '../models/ShiftStockCount';
 import { asyncHandler } from '../utils/asyncHandler';
 import { validateBody } from '../utils/validate';
-import { requireAuth, requireActiveUser, requireRole, requireBranchScope } from '../middleware/auth';
+import { requireAuth, requireActiveUser, requireRole, requireBranchScope, assertBranchAccess } from '../middleware/auth';
 import { ApiError } from '../utils/ApiError';
 import * as shiftService from '../services/shiftService';
+import * as shiftBranchService from '../services/shiftBranchService';
 import * as scheduleService from '../services/scheduleService';
 import * as cashMovementService from '../services/cashMovementService';
 import { getApprovedShiftReport } from '../services/reportService';
@@ -151,6 +152,61 @@ router.get(
     if (!branchId) throw ApiError.badRequest('กรุณาเลือกสาขา');
     const session = await shiftService.getOpenShiftForBranch(branchId);
     res.json({ item: session });
+  }),
+);
+
+// --- Opened at the wrong branch: ask to move the shift, a manager/owner approves ---
+router.get(
+  '/sessions/branch-changes',
+  requireRole('admin', 'branch_manager'),
+  asyncHandler(async (req, res) => {
+    res.json({ items: await shiftBranchService.listBranchChanges(req.authUser!.role === 'admin' ? undefined : req.authUser!.branchIds) });
+  }),
+);
+
+/** Polled by the POS while a request waits: where the shift is now and whether the request is still there. */
+router.get(
+  '/sessions/:id/branch-change',
+  asyncHandler(async (req, res) => {
+    await assertCanAccessShift(req, req.params.id);
+    const shift = await ShiftSession.findById(req.params.id, { branchId: 1, branchChange: 1 });
+    res.json({ branchId: shift!.branchId, pending: Boolean(shift!.branchChange) });
+  }),
+);
+
+const branchChangeSchema = z.object({ toBranchId: z.string().regex(/^[0-9a-f]{24}$/i), reason: z.string().trim().max(300).optional() });
+router.post(
+  '/sessions/:id/branch-change',
+  validateBody(branchChangeSchema),
+  asyncHandler(async (req, res) => {
+    await assertCanAccessShift(req, req.params.id);
+    assertBranchAccess(req, req.body.toBranchId);
+    const result = await shiftBranchService.requestBranchChange({
+      shiftSessionId: req.params.id,
+      ...req.body,
+      userId: req.authUser!.id,
+      canApprove: req.authUser!.role !== 'staff',
+    });
+    res.json(result);
+  }),
+);
+
+router.post(
+  '/sessions/:id/branch-change/approve',
+  requireRole('admin', 'branch_manager'),
+  asyncHandler(async (req, res) => {
+    await assertCanAccessShift(req, req.params.id);
+    const shift = await ShiftSession.findById(req.params.id, { branchChange: 1 });
+    if (shift?.branchChange) assertBranchAccess(req, shift.branchChange.toBranchId);
+    res.json({ item: await shiftBranchService.approveBranchChange(req.params.id, req.authUser!.id) });
+  }),
+);
+
+router.delete(
+  '/sessions/:id/branch-change',
+  asyncHandler(async (req, res) => {
+    await assertCanAccessShift(req, req.params.id);
+    res.json({ item: await shiftBranchService.clearBranchChange(req.params.id, req.authUser!.id) });
   }),
 );
 
