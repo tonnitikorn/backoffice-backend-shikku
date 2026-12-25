@@ -13,7 +13,7 @@ async function sellTwo() {
   const branchId = branch._id.toString();
   const { user: admin } = await makeUser('admin');
   const { sku } = await makeSkuWithStock(branchId, { qty: 20, price: 10000 });
-  const shift = await shiftService.openShift({ branchId, userId: admin._id.toString(), openingFloat: 100000, openingFloatVarianceReason: 'test', approverId: admin._id.toString() });
+  const shift = await shiftService.openShift({ branchId, userId: admin._id.toString(), openingFloat: 100000, openingFloatVarianceReason: 'test' });
   await saleService.createSale({
     branchId,
     shiftSessionId: shift._id.toString(),

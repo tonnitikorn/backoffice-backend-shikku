@@ -122,7 +122,7 @@ describe('Accounting API and access', () => {
     const unmapped = await makeSkuWithStock(branchId, { qty: 20, price: 5900 });
     const peakCode = `T${Date.now() % 1e8}`;
     await PeakItemMapping.create({ peakCode, peakName: 'คอนแทคเลนส์ ปกติ', unit: 'คู่', productIds: [mapped.product._id] });
-    const shift = await shiftService.openShift({ branchId, userId: staff._id.toString(), openingFloat: 0, approverId: admin._id.toString() });
+    const shift = await shiftService.openShift({ branchId, userId: staff._id.toString(), openingFloat: 0 });
     let n = 0;
     const sell = (sku: { _id: Types.ObjectId; priceRegular: number }, qty: number, method: 'cash' | 'transfer' = 'cash') =>
       saleService.createSale({

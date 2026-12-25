@@ -12,7 +12,7 @@ export interface IShiftSession {
   openingFloatExpected: number;
   openingFloatVarianceReason?: string;
   openedOutsideSchedule: boolean;
-  openApprovedBy?: Types.ObjectId;
+  openApprovedBy?: Types.ObjectId; // only on shifts opened while off-schedule opens still needed approval
 
   closedAt?: Date;
   status: ShiftSessionStatus;

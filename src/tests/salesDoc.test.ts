@@ -117,7 +117,7 @@ describe('Sales documents API', () => {
     const { user: staff } = await makeUser('staff', [branchId]);
     const sku = await makeSkuWithStock(branchId, { qty: 20, price: 9900 });
     await PeakItemMapping.create({ peakCode: `S${Date.now() % 1e8}`, peakName: 'คอนแทคเลนส์ ปกติ', unit: 'คู่', productIds: [sku.product._id] });
-    const shift = await shiftService.openShift({ branchId, userId: staff._id.toString(), openingFloat: 0, approverId: admin._id.toString() });
+    const shift = await shiftService.openShift({ branchId, userId: staff._id.toString(), openingFloat: 0 });
     const sell = (qty: number, method: 'cash' | 'transfer', n: number) =>
       saleService.createSale({
         branchId,

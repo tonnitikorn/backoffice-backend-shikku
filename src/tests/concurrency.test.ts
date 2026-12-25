@@ -14,7 +14,6 @@ describe('Atomic stock decrement under concurrency (spec B6)', () => {
       branchId: branch._id.toString(),
       userId: staff._id.toString(),
       openingFloat: 0,
-      approverId: admin._id.toString(),
     });
 
     const attempt = (key: string) =>

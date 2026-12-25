@@ -15,7 +15,6 @@ describe('Shift close cash math (spec B9)', () => {
       userId: staff._id.toString(),
       openingFloat: 100000,
       openingFloatVarianceReason: 'Standard float for this test branch',
-      approverId: admin._id.toString(),
     });
 
     await saleService.createSale({

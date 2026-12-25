@@ -19,7 +19,6 @@ import { ApiError } from '../utils/ApiError';
 import { salesBucket, SalesBucket } from '../config/constants';
 import { notify } from './notificationService';
 import { User } from '../models/User';
-import { verifyPassword } from './authService';
 
 function startOfDay(d: Date): Date {
   const x = new Date(d);
@@ -73,51 +72,22 @@ async function expectedOpeningFloat(branchId: string): Promise<number> {
   return lastClosed?.carryForwardFloat ?? standardFloats?.[branchId] ?? 0;
 }
 
-/** True when this user may approve (or self-approve) an off-schedule shift open for the branch. */
-async function canApproveForBranch(userId: string, branchId: string): Promise<boolean> {
-  const user = await User.findById(userId);
-  if (!user || !user.active) return false;
-  if (user.role === 'admin') return true;
-  return user.role === 'branch_manager' && user.branchIds.some((b) => b.toString() === branchId);
-}
-
-/**
- * What the POS needs to show before opening a shift: the expected opening
- * float (to prefill / detect variance) and whether an approver is needed.
- */
-export async function getOpenShiftPreview(branchId: string, userId: string) {
-  const [schedule, openingFloatExpected, selfApprove] = await Promise.all([
-    findTodaysSchedule(branchId, userId),
-    expectedOpeningFloat(branchId),
-    canApproveForBranch(userId, branchId),
-  ]);
-  return { openingFloatExpected, hasSchedule: Boolean(schedule), needsApproval: !schedule && !selfApprove };
-}
-
-/** Resolves approver credentials typed at the POS into a verified approver id. */
-export async function verifyApproverCredentials(username: string, password: string, branchId: string): Promise<string> {
-  const user = await User.findOne({ email: username.toLowerCase().trim(), active: true }).select('+passwordHash');
-  if (!user || !(await verifyPassword(password, user.passwordHash))) {
-    throw ApiError.forbidden('ชื่อผู้ใช้หรือรหัสผ่านผู้อนุมัติไม่ถูกต้อง');
-  }
-  if (!(await canApproveForBranch(user._id.toString(), branchId))) {
-    throw ApiError.forbidden('ผู้อนุมัติต้องเป็นผู้จัดการสาขานี้หรือเจ้าของร้าน');
-  }
-  return user._id.toString();
+/** What the POS shows before opening a shift: the expected opening float, to prefill and detect variance. */
+export async function getOpenShiftPreview(branchId: string) {
+  return { openingFloatExpected: await expectedOpeningFloat(branchId) };
 }
 
 /**
  * Opens a shift/drawer for a branch (spec B9). Requires the counted
- * opening float before any sale can happen. If the opener has no matching
- * published schedule entry for today, a Branch Manager/Admin must approve:
- * the opener themself if they hold that role, otherwise a verified approverId.
+ * opening float before any sale can happen. Nobody has to be on today's
+ * schedule or get approval to open one (owner's decision, 2026-12-25); an
+ * unscheduled open is only flagged with openedOutsideSchedule.
  */
 export async function openShift(input: {
   branchId: string;
   userId: string;
   openingFloat: number;
   openingFloatVarianceReason?: string;
-  approverId?: string;
 }) {
   const existing = await getOpenShiftForBranch(input.branchId);
   if (existing) throw ApiError.conflict('สาขานี้มีกะที่เปิดอยู่แล้ว');
@@ -126,19 +96,6 @@ export async function openShift(input: {
   if (own && opener?.role === 'staff') throw ApiError.conflict('คุณมีกะที่เปิดอยู่ที่สาขาอื่น กรุณาปิดกะนั้นก่อน');
 
   const schedule = await findTodaysSchedule(input.branchId, input.userId);
-
-  let openedOutsideSchedule = false;
-  let openApprovedBy: string | undefined;
-  if (!schedule) {
-    openedOutsideSchedule = true;
-    if (input.approverId && (await canApproveForBranch(input.approverId, input.branchId))) {
-      openApprovedBy = input.approverId;
-    } else if (await canApproveForBranch(input.userId, input.branchId)) {
-      openApprovedBy = input.userId;
-    } else {
-      throw ApiError.forbidden('วันนี้ไม่มีกะของคุณในตารางที่เผยแพร่ — ต้องให้ผู้จัดการสาขาหรือเจ้าของร้านอนุมัติการเปิดกะ');
-    }
-  }
 
   const openingFloatExpected = await expectedOpeningFloat(input.branchId);
   const varianceReason = input.openingFloatVarianceReason?.trim() || undefined;
@@ -155,8 +112,7 @@ export async function openShift(input: {
     openingFloat: input.openingFloat,
     openingFloatExpected,
     openingFloatVarianceReason: varianceReason,
-    openedOutsideSchedule,
-    openApprovedBy,
+    openedOutsideSchedule: !schedule,
     status: 'open',
   });
 

@@ -19,7 +19,6 @@ describe('Sold items for a shift (POS)', () => {
       userId: staff._id.toString(),
       openingFloat: 0,
       openingFloatVarianceReason: 'test',
-      approverId: admin._id.toString(),
     });
     const shiftId = shift._id.toString();
 
@@ -81,7 +80,6 @@ describe('Sold items for a shift (POS)', () => {
       userId: staff._id.toString(),
       openingFloat: 0,
       openingFloatVarianceReason: 'test',
-      approverId: admin._id.toString(),
     });
     const shiftId = shift._id.toString();
 

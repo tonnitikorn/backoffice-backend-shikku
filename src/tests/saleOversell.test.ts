@@ -15,7 +15,6 @@ describe('POS oversell when the system count is short', () => {
       branchId: branch._id.toString(),
       userId: staff._id.toString(),
       openingFloat: 0,
-      approverId: admin._id.toString(),
     });
     const sell = (key: string, n: number, allowOversell?: boolean) =>
       saleService.createSale({

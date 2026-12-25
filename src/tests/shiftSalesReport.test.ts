@@ -19,7 +19,6 @@ describe('Sales report by shift', () => {
       userId: staff._id.toString(),
       openingFloat: 100000,
       openingFloatVarianceReason: 'test',
-      approverId: admin._id.toString(),
     });
     await ShiftSession.updateOne({ _id: shiftA._id }, { shiftDefinitionId: morning._id });
     await saleService.createSale({

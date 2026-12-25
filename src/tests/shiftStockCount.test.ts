@@ -42,7 +42,6 @@ describe('Per-shift stock sheet and summary', () => {
       userId: staff._id.toString(),
       openingFloat: 100000,
       openingFloatVarianceReason: 'test',
-      approverId: admin._id.toString(),
     });
     const shiftId = shift._id.toString();
 
@@ -178,7 +177,7 @@ describe('Per-shift stock sheet and summary', () => {
     await withTransaction((session) =>
       moveStock({ branchId, skuId: planoSku._id, type: 'adjustment_increase', qty: 3, reason: 'delivery', performedBy: admin._id, session }),
     );
-    const next = await shiftService.openShift({ branchId, userId: staff._id.toString(), openingFloat: 100000, openingFloatVarianceReason: 'test', approverId: admin._id.toString() });
+    const next = await shiftService.openShift({ branchId, userId: staff._id.toString(), openingFloat: 100000, openingFloatVarianceReason: 'test' });
     const ref = await stockCountService.getCountReference(next._id);
     expect(ref.previous?.shiftSessionId.toString()).toBe(shiftId);
     expect(ref.lines.find((l) => l.groupId === plano._id.toString())).toMatchObject({ previousAfter: 14, movedSincePrevious: 3, expectedBefore: 17, before: null });

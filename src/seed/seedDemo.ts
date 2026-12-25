@@ -479,7 +479,6 @@ async function main() {
           userId: user._id.toString(),
           openingFloat: odd ? expected - baht(100) : expected,
           openingFloatVarianceReason: odd ? '[DEMO] เงินทอนขาดจากกะก่อน' : undefined,
-          approverId: c.manager._id.toString(),
         });
         if (!unscheduled) {
           const schedule = await ShiftSchedule.findOne({

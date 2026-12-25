@@ -115,16 +115,13 @@ const openSchema = z.object({
   branchId: z.string(),
   openingFloat: z.number().min(0),
   openingFloatVarianceReason: z.string().optional(),
-  approverUsername: z.string().optional(),
-  approverEmail: z.string().optional(), // sent by pages loaded before usernames replaced emails
-  approverPassword: z.string().optional(),
 });
 router.get(
   '/sessions/open-preview',
   requireBranchScope(),
   asyncHandler(async (req, res) => {
     const { branchId } = req.query as { branchId: string };
-    res.json(await shiftService.getOpenShiftPreview(branchId, req.authUser!.id));
+    res.json(await shiftService.getOpenShiftPreview(branchId));
   }),
 );
 
@@ -133,11 +130,8 @@ router.post(
   requireBranchScope(),
   validateBody(openSchema),
   asyncHandler(async (req, res) => {
-    const { branchId, openingFloat, openingFloatVarianceReason, approverPassword } = req.body;
-    const approverUsername = req.body.approverUsername ?? req.body.approverEmail;
-    const approverId =
-      approverUsername && approverPassword ? await shiftService.verifyApproverCredentials(approverUsername, approverPassword, branchId) : undefined;
-    const session = await shiftService.openShift({ branchId, openingFloat, openingFloatVarianceReason, approverId, userId: req.authUser!.id });
+    const { branchId, openingFloat, openingFloatVarianceReason } = req.body;
+    const session = await shiftService.openShift({ branchId, openingFloat, openingFloatVarianceReason, userId: req.authUser!.id });
     res.status(201).json({ item: session });
   }),
 );
